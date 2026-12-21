@@ -819,6 +819,7 @@ export default defineSchema({
     dm_angle: v.optional(v.string()),    // template id used for dm_draft, see HOST_OUTREACH_TEMPLATES
     published: v.optional(v.boolean()),  // admin reviewed + approved this draft to send
     contacted_at: v.optional(v.number()),
+    ig_cache: v.optional(v.any()), // paid Instagram lookup kept 2 days: { handle, at, data }
     replied_at: v.optional(v.number()),
     ig_handle: v.optional(v.string()),   // real Instagram handle for hotels (their instagram_handle is a synthetic hc-… key)
     whatsapp: v.optional(v.string()),    // phone number, digits + country code (e.g. "15551234567") for the wa.me deep link
@@ -1307,6 +1308,10 @@ export default defineSchema({
     variant: v.optional(v.string()), // A/B/C email copy
     followups_sent: v.optional(v.number()),
     followup_retries: v.optional(v.number()),
+    followup_lock_at: v.optional(v.number()), // in-flight follow-up send; stops the sweep and the scheduled job double-sending
+    suppressed_at: v.optional(v.number()), // Resend bounce/complaint/suppression: no further sends
+    suppressed_reason: v.optional(v.string()),
+    human_confirmed: v.optional(v.boolean()), // build click carried real pointer/keyboard activity
     publish_reminders: v.optional(v.number()),
     published_at: v.optional(v.number()),
     last_followup_at: v.optional(v.number()),
@@ -1328,5 +1333,5 @@ export default defineSchema({
     first_viewed_at: v.optional(v.number()),
     last_viewed_at: v.optional(v.number()),
     created_at: v.number(),
-  }).index("by_token", ["token"]),
+  }).index("by_token", ["token"]).index("by_email", ["email"]).index("by_handle", ["handle"]).index("by_bot_build", ["bot_build"]),
 });

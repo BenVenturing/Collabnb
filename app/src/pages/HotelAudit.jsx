@@ -38,9 +38,24 @@ export default function HotelAudit() {
     const t = setInterval(() => { tick((n) => n + 1); if (Date.now() >= waitUntil) setWaitUntil(0); }, 1000);
     return () => clearInterval(t);
   }, [waitUntil]);
-  const start = () => {
+  // Real pointer/keyboard/scroll activity, so a late scanner click (no human input) can't start a build.
+  const mountedAt = useRef(Date.now());
+  const touches = useRef(0);
+  const [needsHuman, setNeedsHuman] = useState(false);
+  useEffect(() => {
+    const bump = (e) => { if (e.isTrusted) touches.current += 1; };
+    const evs = ['pointerdown', 'pointermove', 'touchstart', 'keydown', 'wheel', 'scroll'];
+    evs.forEach((n) => window.addEventListener(n, bump, { passive: true }));
+    return () => evs.forEach((n) => window.removeEventListener(n, bump));
+  }, []);
+  const start = (e) => {
+    const human = { ms: Date.now() - mountedAt.current, n: touches.current, trusted: !!e?.isTrusted };
+    setNeedsHuman(false);
     setBuilding(true);
-    requestBuild({ token }).then((r) => { if (r?.retryAt) { setBuilding(false); setWaitUntil(r.retryAt); } }).catch(() => {});
+    requestBuild({ token, human }).then((r) => {
+      if (r?.retryAt) { setBuilding(false); setWaitUntil(r.retryAt); }
+      else if (r?.needsHuman) { setBuilding(false); setNeedsHuman(true); }
+    }).catch(() => {});
   };
 
   // Mail scanners load links in a real browser, so ?build=1 only scrolls to the
@@ -133,7 +148,10 @@ export default function HotelAudit() {
           ? <a href={`/claim/${data.build.claim_token}?go=1`} style={cta}>Open my listing →</a>
           : waitUntil
             ? <p style={{ color: C.slate, lineHeight: 1.6, margin: 0 }}>To protect your hotel from fake sign-ups by automated email scanners, this link unlocks a few minutes after our email arrives. Tap Build again in {Math.max(1, Math.ceil((waitUntil - Date.now()) / 60_000))} min.</p>
-            : <button onClick={start} style={{ ...cta, border: 'none', cursor: 'pointer', font: 'inherit', fontWeight: 700 }}>Build my listing →</button>}
+            : <>
+                <button onClick={start} style={{ ...cta, border: 'none', cursor: 'pointer', font: 'inherit', fontWeight: 700 }}>{needsHuman ? 'Tap once more to confirm →' : 'Build my listing →'}</button>
+                {needsHuman && <p style={{ color: C.slate, lineHeight: 1.6, margin: '0.8rem 0 0', fontSize: '0.9rem' }}>One quick tap to confirm you're a person, not an email scanner.</p>}
+              </>}
         <p style={{ color: C.sage, fontSize: '0.85rem', margin: '0.9rem 0 0', lineHeight: 1.7 }}>
           Questions? Contact the Collabnb team.<br />
           Call or WhatsApp <a href={WHATSAPP} style={{ color: C.green, fontWeight: 600 }}>+1 623-221-2170</a> · Email <a href={`mailto:${HELP_EMAIL}`} style={{ color: C.green, fontWeight: 600 }}>{HELP_EMAIL}</a>

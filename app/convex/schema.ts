@@ -1306,6 +1306,7 @@ export default defineSchema({
     subject: v.string(),
     variant: v.optional(v.string()), // A/B/C email copy
     followups_sent: v.optional(v.number()),
+    followup_retries: v.optional(v.number()),
     publish_reminders: v.optional(v.number()),
     published_at: v.optional(v.number()),
     last_followup_at: v.optional(v.number()),
@@ -1313,7 +1314,7 @@ export default defineSchema({
     bot_reset_at: v.optional(v.number()),
     bot_build: v.optional(v.boolean()), // build started within minutes of a send: a scanner clicked, not the hotel
     bot_build_attempts: v.optional(v.number()),
-    bot_removed_at: v.optional(v.number()), // unpublished bot build cleaned up after 7 days
+    bot_removed_at: v.optional(v.number()), // unpublished bot build cleaned up after 14 days
     demo: v.optional(v.boolean()), // demo send to Ben: hidden from stats, no follow-ups, build doesn't touch the prospect
     audit: v.any(),
     build_step: v.optional(v.number()), // 1 photos, 2 copy, 3 account, 4 done

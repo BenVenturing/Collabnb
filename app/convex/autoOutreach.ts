@@ -618,7 +618,14 @@ export const processOne = internalAction({
     try {
       await sendEmail(email, subject, html, text, readConfig(settings).bcc);
     } catch (e: any) {
-      return skip(`send failed: ${String(e?.message || e).slice(0, 120)}`);
+      const msg = String(e?.message || e).slice(0, 120);
+      // Free the audit row so tomorrow's run can build a fresh one; it also stops a failed send counting against today's budget.
+      await ctx.runMutation(internal.autoOutreach.deleteUnsentAudit, { token });
+      const tries = (p.outreach_log || []).filter((x: any) => x.type === "auto_retry_later" && String(x.note || "").startsWith("send failed")).length;
+      // 400/422 = Resend rejected the address itself; anything else (429, 5xx, bad key) is worth retrying, up to 4 times.
+      if (/Resend (400|422)\b/.test(msg) || tries >= 4) return skip(`send failed: ${msg}`);
+      await ctx.runMutation(internal.autoOutreach.logEvent, { id, type: "auto_retry_later", note: `send failed (try ${tries + 1}): ${msg}` });
+      return { skipped: `send failed, retry later: ${msg}`, hotel: p.display_name };
     }
 
     const nudge = `Hi${first ? ` ${first}` : ""}! I just sent ${first ? "you" : `the ${hotel} team`} a quick Instagram audit at ${email}. Short version: ${audit.teaser}. There's also a one-click button in there that builds ${hotel} a ready-to-publish Collabnb listing from your feed. Happy to walk you through it here.`;
@@ -648,8 +655,19 @@ export const followUp = internalAction({
     const link = (u: string) => `<a href="${u}" style="color:#3f6b52">${u}</a>`;
     const html = `<div style="font-family:Helvetica,Arial,sans-serif;font-size:15px;line-height:1.6;color:#1f2a24">${esc(text).split(buildUrl).join(link(buildUrl)).split(auditUrl + "<").join(link(auditUrl) + "<").replace(/\n/g, "<br>")}</div>`;
     const settings: Record<string, string> = await ctx.runQuery(internal.admin.getSettingsInternal, {});
-    await sendEmail(a.email, `Re: ${a.subject}`, html, text, readConfig(settings).bcc);
-    await ctx.runMutation(internal.autoOutreach.patchAudit, { token, patch: { followups_sent: n, last_followup_at: Date.now() } });
+    try {
+      await sendEmail(a.email, `Re: ${a.subject}`, html, text, readConfig(settings).bcc);
+    } catch (e: any) {
+      // Retry the same step about a day later, up to 3 times, instead of letting the sequence die silently.
+      const tries = (a.followup_retries || 0) + 1;
+      const msg = String(e?.message || e).slice(0, 120);
+      await ctx.runMutation(internal.autoOutreach.logEvent, { id, type: "auto_retry_later", note: `follow-up ${n} send failed (try ${tries}): ${msg}` });
+      if (tries > 3 || /Resend (400|422)\b/.test(msg)) return { failed: true, n, error: msg };
+      await ctx.runMutation(internal.autoOutreach.patchAudit, { token, patch: { followup_retries: tries } });
+      await ctx.scheduler.runAfter(DAY, internal.autoOutreach.followUp, { id, token, n });
+      return { retryInDay: true, n, tries };
+    }
+    await ctx.runMutation(internal.autoOutreach.patchAudit, { token, patch: { followups_sent: n, last_followup_at: Date.now(), followup_retries: 0 } });
     const replied = !!p.replied_at || p.status === "replied";
     await ctx.runMutation(internal.autoOutreach.logEvent, { id, type: "email_sent", note: `auto-followup-${n}${replied ? " (already replied)" : ""}` });
     if (n < FOLLOWUP_GAPS_DAYS.length) await ctx.scheduler.runAfter(FOLLOWUP_GAPS_DAYS[n] * DAY, internal.autoOutreach.followUp, { id, token, n: n + 1 });
@@ -853,6 +871,14 @@ export const patchAudit = internalMutation({
   handler: async (ctx, { token, patch }) => {
     const a = await ctx.db.query("hotel_audits").withIndex("by_token", (q) => q.eq("token", token)).unique();
     if (a) await ctx.db.patch(a._id, patch);
+  },
+});
+
+export const deleteUnsentAudit = internalMutation({
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => {
+    const a: any = await ctx.db.query("hotel_audits").withIndex("by_token", (q) => q.eq("token", token)).unique();
+    if (a && !a.demo && !a.followups_sent && !a.claim_token && !a.build_step) await ctx.db.delete(a._id);
   },
 });
 
@@ -1249,10 +1275,10 @@ export const tidyAutoTags = internalMutation({
   },
 });
 
-// Daily: a bot build still unpublished after 7 days, with no reply, is removed: draft listing,
+// Daily: a bot build still unpublished after 14 days, with no reply, is removed: draft listing,
 // claim, the account this flow made (Convex + Clerk), the Target mark; follow-ups resume.
 // Dry run: npx convex run --prod autoOutreach:cleanupBotBuilds '{"dryRun":true}'
-const BOT_BUILD_TTL = 7 * DAY;
+const BOT_BUILD_TTL = 14 * DAY;
 export const botBuildCandidates = internalQuery({
   args: {},
   handler: async (ctx) => {

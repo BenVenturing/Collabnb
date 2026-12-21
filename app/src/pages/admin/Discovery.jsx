@@ -173,7 +173,7 @@ const PROSPECT_TAGS = {
   'contacted-clicked': 'Already emailed earlier and they clicked a link',
   auto: 'Auto outreach sent: audit page + claim link emailed, DM nudge drafted below (send it ~2 days later)',
   'auto-skip': 'Auto outreach skipped this hotel (reason in the outreach log)',
-  'auto-removed': 'A mail scanner built this listing, not the hotel. Removed after 7 days unpublished; follow-ups resumed',
+  'auto-removed': 'A mail scanner built this listing, not the hotel. Removed after 14 days unpublished; follow-ups resumed',
   LBK: 'Lombok — from the Google Maps area sweep',
   BALI: 'Bali — from the Google Maps area sweep',
 };

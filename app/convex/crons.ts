@@ -213,11 +213,27 @@ crons.daily(
   {}
 );
 
-// Daily: remove unpublished scanner-built listings 7 days after the build.
+// Daily: remove unpublished scanner-built listings 14 days after the build.
 crons.daily(
   "clean up bot builds",
   { hourUTC: 2, minuteUTC: 0 },
   internal.autoOutreach.cleanupBotBuilds,
+  {}
+);
+
+// Daily: re-run any follow-up that never ran (crashed job, deploy gap) once it is a day overdue.
+crons.daily(
+  "sweep overdue outreach follow-ups",
+  { hourUTC: 3, minuteUTC: 30 },
+  internal.autoOutreach.sweepFollowUps,
+  {}
+);
+
+// Daily, after the 1am run has had time to finish: email Ben if it sent nothing or the pool is under the cap.
+crons.daily(
+  "auto outreach health check",
+  { hourUTC: 7, minuteUTC: 0 },
+  internal.autoOutreach.healthCheck,
   {}
 );
 

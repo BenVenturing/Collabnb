@@ -46,6 +46,34 @@ async function verifySvixSignature(
   }
 }
 
+// Resend webhook: a hard bounce, complaint or suppression stops follow-ups to that hotel.
+// Setup: Resend dashboard > Webhooks > add https://<deployment>.convex.site/resend-webhook, events
+// email.bounced + email.complained + email.suppressed, then: npx convex env set RESEND_WEBHOOK_SECRET whsec_... --prod
+http.route({
+  path: "/resend-webhook",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const secret = process.env.RESEND_WEBHOOK_SECRET;
+    if (!secret) return new Response("Webhook not configured", { status: 503 });
+    const id = request.headers.get("svix-id");
+    const ts = request.headers.get("svix-timestamp");
+    const sig = request.headers.get("svix-signature");
+    const body = await request.text();
+    if (!id || !ts || !sig || Math.abs(Date.now() / 1000 - Number(ts)) > 600) return new Response("Unauthorized", { status: 401 });
+    if (!(await verifySvixSignature(secret, id, ts, sig, body))) return new Response("Unauthorized", { status: 401 });
+    let evt: any;
+    try { evt = JSON.parse(body); } catch { return new Response("Invalid JSON", { status: 400 }); }
+    const reason = evt.type === "email.complained" ? "complained"
+      : evt.type === "email.suppressed" ? "suppressed"
+      : evt.type === "email.bounced" && String(evt.data?.bounce?.type || "").toLowerCase() !== "transient" ? "bounced"
+      : null;
+    if (!reason) return new Response("OK", { status: 200 });
+    const to: string[] = Array.isArray(evt.data?.to) ? evt.data.to : [];
+    for (const addr of to) await ctx.runMutation(internal.autoOutreach.markSuppressed, { email: String(addr), reason });
+    return new Response("OK", { status: 200 });
+  }),
+});
+
 // Clerk's dashboard does a plain reachability check (GET/HEAD, no signature)
 // before it'll accept a webhook URL — respond 200 so the endpoint "verifies",
 // without needing any real event handling here.

@@ -100,10 +100,35 @@ const SHARED_DOMAIN_MIN = 3;
 const BIG_PROPERTY = /\b(resort|resorts|casino|convention|conference cent(er|re)|shingle creek|halekulani|tower|towers|club|vacation (club|rentals?)|timeshare|condo(minium)?s?)\b/i;
 
 // ─── Candidate pool ──────────────────────────────────────────────────────────
-export const pool = internalQuery({
-  args: { limit: v.number() },
-  handler: async (ctx, { limit }) => {
-    const rows = (await ctx.db.query("prospects").withIndex("by_kind_status", (q) => q.eq("kind", "host")).collect()) as any[];
+// Read in pages of 250 so no single query touches the whole prospects table (Convex's per-function read cap).
+const SLIM_DROP = ["recent_posts", "bio", "dm_draft", "email_sequence", "scraped_emails", "scraped_phones", "notes", "ig_cache", "avatar_url"];
+export const poolPage = internalQuery({
+  args: { cursor: v.union(v.string(), v.null()), numItems: v.number() },
+  handler: async (ctx, { cursor, numItems }) => {
+    const r = await ctx.db.query("prospects").withIndex("by_kind_status", (q) => q.eq("kind", "host")).paginate({ cursor, numItems });
+    const page = r.page.map((row: any) => {
+      const slim: any = { ...row };
+      for (const k of SLIM_DROP) delete slim[k];
+      slim.outreach_log = (row.outreach_log || []).map((e: any) => ({ type: e.type, at: e.at, note: String(e.note || "").slice(0, 12) }));
+      return slim;
+    });
+    return { page, isDone: r.isDone, cursor: r.continueCursor };
+  },
+});
+
+async function loadPool(ctx: any, limit: number) {
+  const rows: any[] = [];
+  let cursor: string | null = null;
+  for (;;) {
+    const r: any = await ctx.runQuery(internal.autoOutreach.poolPage, { cursor, numItems: 250 });
+    rows.push(...r.page);
+    if (r.isDone) break;
+    cursor = r.cursor;
+  }
+  return computePool(rows, limit);
+}
+
+function computePool(rows: any[], limit: number) {
     const day = todayKey();
     const sentToday = rows.filter((p) => isAutoToday(p, day)).length;
     const domCount = new Map<string, number>();
@@ -146,8 +171,7 @@ export const pool = internalQuery({
       eligible.splice(i, block.length, ...block);
     }
     return { sentToday, stats, ids: eligible.slice(0, limit).map((p) => p._id) };
-  },
-});
+}
 
 export const sentTodayCount = internalQuery({
   args: {},
@@ -162,15 +186,22 @@ export const budgetToday = internalQuery({
   handler: async (ctx) => {
     const row = await ctx.db.query("admin_settings").withIndex("by_key", (q) => q.eq("key", CONFIG_KEY)).first();
     const cfg = readConfig(row ? { [CONFIG_KEY]: row.value } : {});
-    return budgetUsage((await ctx.db.query("hotel_audits").collect()) as any[], cfg);
+    // Follow-ups only ever happen on audits from the last ~3 weeks, so a creation-time window is enough.
+    const recent = await ctx.db.query("hotel_audits").withIndex("by_creation_time", (q) => q.gte("_creationTime", Date.now() - 21 * DAY)).collect();
+    return budgetUsage(recent as any[], cfg);
   },
 });
+
+async function auditExists(ctx: any, email: string, handle: string) {
+  const e = email.toLowerCase().trim(), h = handle.toLowerCase();
+  return !!(await ctx.db.query("hotel_audits").withIndex("by_email", (q: any) => q.eq("email", e)).first())
+    || !!(await ctx.db.query("hotel_audits").withIndex("by_handle", (q: any) => q.eq("handle", h)).first());
+}
 
 export const alreadyAudited = internalQuery({
   args: { email: v.string(), handle: v.string() },
   handler: async (ctx, { email, handle }) => {
-    const rows = await ctx.db.query("hotel_audits").collect();
-    return rows.some((r: any) => String(r.email).toLowerCase() === email.toLowerCase() || String(r.handle).toLowerCase() === handle.toLowerCase());
+    return await auditExists(ctx, email, handle);
   },
 });
 
@@ -188,9 +219,11 @@ export const runDaily = internalAction({
     const cfg = readConfig(settings);
     const budget = await ctx.runQuery(internal.autoOutreach.budgetToday, {});
     const cap = force ?? budget.cap;
-    const peek = await ctx.runQuery(internal.autoOutreach.pool, { limit: 0 });
+    const full = await loadPool(ctx, 1_000_000);
+    const peek = { sentToday: full.sentToday };
     const remaining = Math.max(0, cap - peek.sentToday);
-    const { ids, stats } = await ctx.runQuery(internal.autoOutreach.pool, { limit: Math.ceil(remaining * 3) });
+    const stats = full.stats;
+    const ids = full.ids.slice(0, Math.ceil(remaining * 3));
     const summary = { enabled: cfg.enabled, cap, sentToday: peek.sentToday, scheduling: ids.length, budget, pool: stats, from: process.env.OUTREACH_FROM || FALLBACK_FROM };
     if (dryRun || (!cfg.enabled && force === undefined) || !remaining) return summary;
     // One candidate every ~90s: an Apify lookup takes up to 90s, and overlapping runs get refused.
@@ -315,6 +348,31 @@ function buildAudit(ig: NonNullable<Awaited<ReturnType<typeof fetchIg>>>) {
     findings, teaser,
   };
 }
+
+const IG_CACHE_TTL = 2 * DAY; // Instagram CDN image URLs in the cached posts expire quickly
+// 402/408/429/5xx from the provider, or no HTTP status at all (network, timeout, abort).
+const IG_TRANSIENT = /\b(402|408|429|5\d\d)\b|fetch failed|timeout|timed out|aborted|network|ECONN|ETIMEDOUT|EAI_AGAIN/i;
+
+async function cheapFollowers(handle: string): Promise<number | null> {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 6000);
+    const res = await fetch(`https://www.instagram.com/${encodeURIComponent(handle)}/`, { signal: ctrl.signal, headers: { "User-Agent": "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)" } });
+    clearTimeout(t);
+    if (!res.ok) return null;
+    const html = (await res.text()).slice(0, 200_000);
+    const m = html.match(/content="([\d.,]+)\s*([KkMm])?\s+Followers/);
+    if (!m) return null;
+    const n = parseFloat(m[1].replace(/,/g, ""));
+    if (!isFinite(n)) return null;
+    return Math.round(n * (/k/i.test(m[2] || "") ? 1e3 : /m/i.test(m[2] || "") ? 1e6 : 1));
+  } catch { return null; }
+}
+
+export const cacheIg = internalMutation({
+  args: { id: v.id("prospects"), handle: v.string(), data: v.any() },
+  handler: async (ctx, { id, handle, data }) => { await ctx.db.patch(id, { ig_cache: { handle, at: Date.now(), data } }); },
+});
 
 const IG_RESERVED = new Set(["p", "reel", "reels", "explore", "accounts", "stories", "tv", "share", "instagram"]);
 async function igFromWebsite(website?: string): Promise<string | undefined> {
@@ -557,14 +615,25 @@ export const processOne = internalAction({
     const handle = realHandle(p) || (await igFromWebsite(p.website));
     if (!handle) return skip("no instagram handle");
     let ig: Awaited<ReturnType<typeof fetchIg>>;
-    try { ig = await fetchIg(handle); } catch (e: any) {
-      const msg = String(e?.message || e);
-      if (/\b(402|429|5\d\d)\b/.test(msg)) {
-        // Not tagged auto-skip, so the next run retries; logged so it isn't silent.
-        if (!preview) await ctx.runMutation(internal.autoOutreach.logEvent, { id, type: "auto_retry_later", note: `instagram provider unavailable: ${msg.slice(0, 80)}` });
-        return { skipped: `instagram provider unavailable, retry later: ${msg.slice(0, 80)}` };
+    const cache = p.ig_cache;
+    if (cache && cache.handle === handle && Date.now() - cache.at < IG_CACHE_TTL && cache.data) ig = cache.data;
+    else {
+      // Free pre-check before the paid fetch: public follower count from the profile's meta tags.
+      const pre = await cheapFollowers(handle);
+      if (pre != null && pre > MAX_FOLLOWERS * 1.15) return skip(`too large for boutique outreach (${pre} followers, pre-check)`);
+      if (pre != null && pre < 80) return skip("private, inactive or tiny instagram (pre-check)");
+      try { ig = await fetchIg(handle); } catch (e: any) {
+        const msg = String(e?.message || e);
+        const tries = (p.outreach_log || []).filter((x: any) => x.type === "auto_retry_later" && String(x.note || "").startsWith("instagram")).length;
+        if (IG_TRANSIENT.test(msg) && tries < 5) {
+          // Not tagged auto-skip, so the next run retries; logged so it isn't silent.
+          if (!preview) await ctx.runMutation(internal.autoOutreach.logEvent, { id, type: "auto_retry_later", note: `instagram provider unavailable (try ${tries + 1}): ${msg.slice(0, 80)}` });
+          return { skipped: `instagram provider unavailable, retry later: ${msg.slice(0, 80)}` };
+        }
+        return skip(`instagram fetch failed: ${msg.slice(0, 80)}`);
       }
-      return skip(`instagram fetch failed: ${msg.slice(0, 80)}`);
+      // Keep the paid result so a later requeue (email found by hand) doesn't pay twice.
+      if (!preview && ig) await ctx.runMutation(internal.autoOutreach.cacheIg, { id, handle, data: JSON.parse(JSON.stringify(ig)) });
     }
     if (!ig || ig.posts.length < 3 || ig.followers < 100) return skip("private, inactive or tiny instagram");
     if (ig.followers > MAX_FOLLOWERS) return skip("too large for boutique outreach");
@@ -618,7 +687,14 @@ export const processOne = internalAction({
     try {
       await sendEmail(email, subject, html, text, readConfig(settings).bcc);
     } catch (e: any) {
-      return skip(`send failed: ${String(e?.message || e).slice(0, 120)}`);
+      const msg = String(e?.message || e).slice(0, 120);
+      // Free the audit row so tomorrow's run can build a fresh one; it also stops a failed send counting against today's budget.
+      await ctx.runMutation(internal.autoOutreach.deleteUnsentAudit, { token });
+      const tries = (p.outreach_log || []).filter((x: any) => x.type === "auto_retry_later" && String(x.note || "").startsWith("send failed")).length;
+      // 400/422 = Resend rejected the address itself; anything else (429, 5xx, bad key) is worth retrying, up to 4 times.
+      if (/Resend (400|422)\b/.test(msg) || tries >= 4) return skip(`send failed: ${msg}`);
+      await ctx.runMutation(internal.autoOutreach.logEvent, { id, type: "auto_retry_later", note: `send failed (try ${tries + 1}): ${msg}` });
+      return { skipped: `send failed, retry later: ${msg}`, hotel: p.display_name };
     }
 
     const nudge = `Hi${first ? ` ${first}` : ""}! I just sent ${first ? "you" : `the ${hotel} team`} a quick Instagram audit at ${email}. Short version: ${audit.teaser}. There's also a one-click button in there that builds ${hotel} a ready-to-publish Collabnb listing from your feed. Happy to walk you through it here.`;
@@ -632,8 +708,8 @@ export const processOne = internalAction({
   },
 });
 
-// Old scheduled jobs (no n) count as follow-up 1. Replies don't stop the sequence (Ben's call),
-// they're only noted; a click on Build my listing does.
+// Old scheduled jobs (no n) count as follow-up 1. A reply, a bounce/complaint (Resend webhook) or a click on
+// Build my listing stops the sequence.
 export const followUp = internalAction({
   args: { id: v.id("prospects"), token: v.string(), n: v.optional(v.number()) },
   handler: async (ctx, { id, token, n = 1 }) => {
@@ -642,14 +718,31 @@ export const followUp = internalAction({
     if (!p || !a) return { skipped: "missing" };
     if (a.claim_token || a.build_step || a.built_at) return { skipped: "clicked build" };
     if ((a.followups_sent || 0) >= n) return { skipped: "already sent" };
+    if (a.suppressed_at) return { skipped: `suppressed (${a.suppressed_reason || "bounce"})` };
+    if (p.replied_at || p.status === "replied" || p.status === "signed" || p.status === "declined") {
+      await ctx.runMutation(internal.autoOutreach.logEvent, { id, type: "auto_followups_stopped", note: `follow-up ${n} not sent: hotel replied` });
+      return { skipped: "replied" };
+    }
+    if (!(await ctx.runMutation(internal.autoOutreach.lockFollowUp, { token }))) return { skipped: "another follow-up send is in flight" };
     const buildUrl = `https://collabnb.com/audit/${token}?build=1`;
     const auditUrl = `https://collabnb.com/audit/${token}`;
     const text = followUpText(n, a.greeting, a.hotel_name, buildUrl, auditUrl);
     const link = (u: string) => `<a href="${u}" style="color:#3f6b52">${u}</a>`;
     const html = `<div style="font-family:Helvetica,Arial,sans-serif;font-size:15px;line-height:1.6;color:#1f2a24">${esc(text).split(buildUrl).join(link(buildUrl)).split(auditUrl + "<").join(link(auditUrl) + "<").replace(/\n/g, "<br>")}</div>`;
     const settings: Record<string, string> = await ctx.runQuery(internal.admin.getSettingsInternal, {});
-    await sendEmail(a.email, `Re: ${a.subject}`, html, text, readConfig(settings).bcc);
-    await ctx.runMutation(internal.autoOutreach.patchAudit, { token, patch: { followups_sent: n, last_followup_at: Date.now() } });
+    try {
+      await sendEmail(a.email, `Re: ${a.subject}`, html, text, readConfig(settings).bcc);
+    } catch (e: any) {
+      // Retry the same step about a day later, up to 3 times, instead of letting the sequence die silently.
+      const tries = (a.followup_retries || 0) + 1;
+      const msg = String(e?.message || e).slice(0, 120);
+      await ctx.runMutation(internal.autoOutreach.logEvent, { id, type: "auto_retry_later", note: `follow-up ${n} send failed (try ${tries}): ${msg}` });
+      if (tries > 3 || /Resend (400|422)\b/.test(msg)) return { failed: true, n, error: msg };
+      await ctx.runMutation(internal.autoOutreach.patchAudit, { token, patch: { followup_retries: tries, followup_lock_at: undefined } });
+      await ctx.scheduler.runAfter(DAY, internal.autoOutreach.followUp, { id, token, n });
+      return { retryInDay: true, n, tries };
+    }
+    await ctx.runMutation(internal.autoOutreach.patchAudit, { token, patch: { followups_sent: n, last_followup_at: Date.now(), followup_retries: 0, followup_lock_at: undefined } });
     const replied = !!p.replied_at || p.status === "replied";
     await ctx.runMutation(internal.autoOutreach.logEvent, { id, type: "email_sent", note: `auto-followup-${n}${replied ? " (already replied)" : ""}` });
     if (n < FOLLOWUP_GAPS_DAYS.length) await ctx.scheduler.runAfter(FOLLOWUP_GAPS_DAYS[n] * DAY, internal.autoOutreach.followUp, { id, token, n: n + 1 });
@@ -715,8 +808,8 @@ export const nextVariant = internalMutation({
 // ─── Step 2, only on click: build the one-click claim ────────────────────────
 // Steps drive the loading screen: 1 photos, 2 listing copy, 3 account, 4 done.
 export const requestBuild = mutation({
-  args: { token: v.string() },
-  handler: async (ctx, { token }) => {
+  args: { token: v.string(), human: v.optional(v.object({ ms: v.number(), n: v.number(), trusted: v.boolean() })) },
+  handler: async (ctx, { token, human }) => {
     const a = await ctx.db.query("hotel_audits").withIndex("by_token", (q) => q.eq("token", token)).unique();
     if (!a) return { ok: false };
     if (a.claim_token || (a.build_step && a.build_step > 0 && !a.build_error)) return { ok: true };
@@ -726,7 +819,13 @@ export const requestBuild = mutation({
       await ctx.db.patch(a._id, { bot_build_attempts: (a.bot_build_attempts || 0) + 1 });
       return { ok: false, retryAt };
     }
-    await ctx.db.patch(a._id, { build_step: 1, build_error: undefined, build_started_at: Date.now(), build_photos: [] });
+    // Scanners that click later than BOT_WINDOW: require real, trusted pointer/keyboard activity on the page
+    // and a few seconds of dwell time. A person who trips this just taps the button again.
+    if (!a.demo && !(human && human.trusted && human.n >= 2 && human.ms >= 3000)) {
+      await ctx.db.patch(a._id, { bot_build_attempts: (a.bot_build_attempts || 0) + 1 });
+      return { ok: false, needsHuman: true };
+    }
+    await ctx.db.patch(a._id, { build_step: 1, build_error: undefined, build_started_at: Date.now(), build_photos: [], human_confirmed: true });
     await ctx.scheduler.runAfter(0, internal.autoOutreach.buildClaim, { token });
     return { ok: true };
   },
@@ -780,11 +879,15 @@ export const buildClaim = internalAction({
       await ctx.scheduler.runAfter(0, internal.autoOutreach.enrichBuilt, { token });
       if (res.listing_id && res.profile_id) await ctx.scheduler.runAfter(PUBLISH_NUDGE_MS, internal.autoOutreach.publishReminder, { token, listing_id: res.listing_id, profile_id: res.profile_id, claim_token: res.token, stage: 1 });
       // Hot lead: tell Ben right away.
-      try {
+      let alertErr = "";
+      for (let tryN = 0; tryN < 2; tryN++) try {
+        alertErr = "";
         await sendEmail(REPLY_TO, `🔥 ${a.hotel_name} just built their Collabnb listing`,
           `<p>${esc(a.hotel_name)} (@${esc(a.handle)}, ${esc(a.email)}) clicked "Build my listing" and their draft is ready.</p><p>Audit: https://collabnb.com/audit/${token}<br>Teaser: ${esc(a.audit?.teaser || "")}</p><p>Good moment for a personal WhatsApp or DM, or say "target ${esc(a.hotel_name)}" for the hand-built PDF.</p>`,
           `${a.hotel_name} (@${a.handle}, ${a.email}) clicked "Build my listing". Audit: https://collabnb.com/audit/${token}`);
-      } catch { /* alert is best-effort */ }
+        break;
+      } catch (e: any) { alertErr = String(e?.message || e).slice(0, 150); }
+      if (alertErr) await ctx.runMutation(internal.autoOutreach.logEvent, { id: a.prospect_id, type: "alert_failed", note: `hot-lead alert not delivered: ${alertErr}` });
     } catch (e: any) {
       await step({ build_error: String(e?.message || e).slice(0, 200) });
     }
@@ -840,10 +943,8 @@ export const createAudit = internalMutation({
   },
   // Re-checks inside the mutation (serialized) so two parallel sends can't both claim the same hotel.
   handler: async (ctx, a) => {
-    const rows = await ctx.db.query("hotel_audits").collect();
-    const e = a.email.toLowerCase(), h = a.handle.toLowerCase();
-    if (rows.some((r: any) => String(r.email).toLowerCase() === e || String(r.handle).toLowerCase() === h)) return false;
-    await ctx.db.insert("hotel_audits", { ...a, created_at: Date.now() });
+    if (await auditExists(ctx, a.email, a.handle)) return false;
+    await ctx.db.insert("hotel_audits", { ...a, email: a.email.toLowerCase().trim(), handle: a.handle.toLowerCase(), created_at: Date.now() });
     return true;
   },
 });
@@ -853,6 +954,106 @@ export const patchAudit = internalMutation({
   handler: async (ctx, { token, patch }) => {
     const a = await ctx.db.query("hotel_audits").withIndex("by_token", (q) => q.eq("token", token)).unique();
     if (a) await ctx.db.patch(a._id, patch);
+  },
+});
+
+export const lockFollowUp = internalMutation({
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => {
+    const a: any = await ctx.db.query("hotel_audits").withIndex("by_token", (q) => q.eq("token", token)).unique();
+    if (!a) return false;
+    if (a.followup_lock_at && Date.now() - a.followup_lock_at < 10 * 60_000) return false;
+    await ctx.db.patch(a._id, { followup_lock_at: Date.now() });
+    return true;
+  },
+});
+
+// Resend webhook (http.ts): a hard bounce, complaint or suppression stops every further send to that address.
+export const markSuppressed = internalMutation({
+  args: { email: v.string(), reason: v.string() },
+  handler: async (ctx, { email, reason }) => {
+    const e = email.toLowerCase().trim();
+    const audits = await ctx.db.query("hotel_audits").withIndex("by_email", (q) => q.eq("email", e)).collect();
+    for (const a of audits as any[]) {
+      if (a.demo) continue;
+      if (!a.suppressed_at) await ctx.db.patch(a._id, { suppressed_at: Date.now(), suppressed_reason: reason });
+      const p: any = await ctx.db.get(a.prospect_id);
+      if (p) await ctx.db.patch(p._id, {
+        tags: Array.from(new Set([...(p.tags || []), reason])),
+        outreach_log: [...(p.outreach_log || []), { at: Date.now(), type: "auto_followups_stopped", note: `${reason}: ${e}` }],
+      });
+    }
+    return { matched: audits.length };
+  },
+});
+
+// Daily: a scheduled follow-up that never ran (crashed job, deploy gap) is re-run once it is a day overdue.
+// Audits mid-retry (followup_retries > 0) are left to their own retry job.
+export const overdueFollowUps = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const audits = await ctx.db.query("hotel_audits").withIndex("by_creation_time", (q) => q.gte("_creationTime", Date.now() - 40 * DAY)).collect();
+    const out: any[] = [];
+    for (const a of audits as any[]) {
+      const k = a.followups_sent || 0;
+      if (a.demo || a.suppressed_at || a.bot_removed_at || k >= FOLLOWUP_DUE_DAYS.length || (a.followup_retries || 0) > 0) continue;
+      if (a.claim_token || a.build_step || a.built_at) continue;
+      if (Date.now() < a.created_at + FOLLOWUP_DUE_DAYS[k] * DAY + DAY) continue;
+      if (a.last_followup_at && Date.now() - a.last_followup_at < 2 * DAY) continue;
+      out.push({ id: a.prospect_id, token: a.token, n: k + 1 });
+    }
+    return out;
+  },
+});
+
+export const sweepFollowUps = internalAction({
+  args: { dryRun: v.optional(v.boolean()) },
+  handler: async (ctx, { dryRun }): Promise<any> => {
+    const due: any[] = (await ctx.runQuery(internal.autoOutreach.overdueFollowUps, {})).slice(0, 40);
+    if (dryRun) return due;
+    // Same 90s-ish spacing as the daily run so a backlog doesn't hit Resend in one burst.
+    await Promise.all(due.map((d, i) => ctx.scheduler.runAfter(i * 30_000, internal.autoOutreach.followUp, d)));
+    return due;
+  },
+});
+
+// Daily health check: one email to Ben when the run sent nothing or the pool can't fill the cap.
+export const claimAlertDay = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const key = "auto_outreach_alert_day";
+    const row = await ctx.db.query("admin_settings").withIndex("by_key", (q) => q.eq("key", key)).first();
+    if (row?.value === todayKey()) return false;
+    if (row) await ctx.db.patch(row._id, { value: todayKey() });
+    else await ctx.db.insert("admin_settings", { key, value: todayKey() });
+    return true;
+  },
+});
+
+export const healthCheck = internalAction({
+  args: { dryRun: v.optional(v.boolean()) },
+  handler: async (ctx, { dryRun }): Promise<any> => {
+    const settings: Record<string, string> = await ctx.runQuery(internal.admin.getSettingsInternal, {});
+    if (!readConfig(settings).enabled) return { skipped: "disabled" };
+    const budget = await ctx.runQuery(internal.autoOutreach.budgetToday, {});
+    const full = await loadPool(ctx, 1_000_000);
+    const problems: string[] = [];
+    if (budget.cap > 0 && full.sentToday === 0) problems.push(`The daily run sent 0 new outreach emails today (cap ${budget.cap}).`);
+    if (full.ids.length < budget.cap) problems.push(`Only ${full.ids.length} hotels are eligible to email, under today's cap of ${budget.cap}. Import or find more hotels with an Instagram handle.`);
+    const res: any = { sentToday: full.sentToday, cap: budget.cap, eligible: full.ids.length, problems };
+    if (!problems.length || dryRun) return res;
+    if (!(await ctx.runMutation(internal.autoOutreach.claimAlertDay, {}))) return { ...res, alreadyAlerted: true };
+    const text = `Collabnb auto outreach needs a look:\n\n- ${problems.join("\n- ")}\n\nAdmin: https://collabnb.com/admin`;
+    await sendEmail(REPLY_TO, "Collabnb auto outreach needs attention", `<div style="font-family:Helvetica,Arial,sans-serif;font-size:15px;line-height:1.6">${esc(text).replace(/\n/g, "<br>")}</div>`, text);
+    return { ...res, alerted: true };
+  },
+});
+
+export const deleteUnsentAudit = internalMutation({
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => {
+    const a: any = await ctx.db.query("hotel_audits").withIndex("by_token", (q) => q.eq("token", token)).unique();
+    if (a && !a.demo && !a.followups_sent && !a.claim_token && !a.build_step) await ctx.db.delete(a._id);
   },
 });
 
@@ -872,6 +1073,7 @@ export const markSent = internalMutation({
       marketing_email: a.email,
       ...(a.dmName && !p.decision_maker_name ? { decision_maker_name: a.dmName, decision_maker_role: a.dmRole } : {}),
       ...(a.phone && !p.whatsapp ? { whatsapp: a.phone.replace(/\D/g, "") } : {}),
+      ig_cache: undefined,
       brief_sent_at: now,
       instant_launch_sent_at: now,
       dm_draft: a.nudge,
@@ -1249,14 +1451,14 @@ export const tidyAutoTags = internalMutation({
   },
 });
 
-// Daily: a bot build still unpublished after 7 days, with no reply, is removed: draft listing,
+// Daily: a bot build still unpublished after 14 days, with no reply, is removed: draft listing,
 // claim, the account this flow made (Convex + Clerk), the Target mark; follow-ups resume.
 // Dry run: npx convex run --prod autoOutreach:cleanupBotBuilds '{"dryRun":true}'
-const BOT_BUILD_TTL = 7 * DAY;
+const BOT_BUILD_TTL = 14 * DAY;
 export const botBuildCandidates = internalQuery({
   args: {},
   handler: async (ctx) => {
-    const audits = (await ctx.db.query("hotel_audits").collect()) as any[];
+    const audits = (await ctx.db.query("hotel_audits").withIndex("by_bot_build", (q) => q.eq("bot_build", true)).collect()) as any[];
     const out: any[] = [];
     for (const a of audits) {
       if (a.demo || !a.bot_build || !a.built_at || a.bot_removed_at || Date.now() - a.built_at < BOT_BUILD_TTL) continue;
@@ -1274,6 +1476,8 @@ export const botBuildCandidates = internalQuery({
 export const cleanupBotBuilds = internalAction({
   args: { dryRun: v.optional(v.boolean()) },
   handler: async (ctx, { dryRun }): Promise<any[]> => {
+    // Flag scanner builds first, otherwise nothing is ever flagged and this cleanup never fires.
+    if (!dryRun) await ctx.runMutation(internal.autoOutreach.flagBotBuilds, {});
     const list: any[] = await ctx.runQuery(internal.autoOutreach.botBuildCandidates, {});
     if (dryRun) return list;
     const key = process.env.CLERK_SECRET_KEY;
@@ -1336,7 +1540,7 @@ export const flagBotBuilds = internalMutation({
     const audits = (await ctx.db.query("hotel_audits").collect()) as any[];
     const out: any[] = [];
     for (const a of audits) {
-      if (a.demo || !a.build_started_at || a.bot_build) continue;
+      if (a.demo || !a.build_started_at || a.bot_build || a.human_confirmed) continue;
       const gap = a.build_started_at - lastSendAt(a);
       if (gap < 0 || gap >= BOT_WINDOW) continue;
       out.push({ hotel: a.hotel_name, minsAfterSend: Math.round(gap / 60_000) });

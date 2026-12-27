@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useQuery, useMutation, useAction } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
+import useIsPhone from '../../lib/useIsPhone';
 
 // ─── Design tokens ────────────────────────────────────────────────────────────
 const INK   = '#192524';
@@ -82,6 +83,7 @@ export default function UserDetailPanel({ profileId, onClose }) {
   const data = useQuery(api.profiles.getDetailedProfile, profileId ? { profileId } : 'skip');
   const guarantee = useQuery(api.profiles.checkGuaranteeEligibility, profileId ? { profileId } : 'skip');
   const deleteAccount = useAction(api.profiles.deleteAccount);
+  const isPhone = useIsPhone();
 
   const handleDelete = useCallback(async () => {
     if (!profileId) return;
@@ -119,7 +121,7 @@ export default function UserDetailPanel({ profileId, onClose }) {
       {/* Slide-over panel */}
       <div style={{
         position: 'fixed', top: 0, right: 0, bottom: 0, zIndex: 501,
-        width: Math.min(panelWidth, 'calc(100vw - 2rem)'),
+        width: isPhone ? '100vw' : `min(${panelWidth}px, calc(100vw - 2rem))`,
         background: '#fff',
         boxShadow: '-8px 0 40px rgba(25,37,36,0.12)',
         display: 'flex', flexDirection: 'column',
@@ -127,7 +129,7 @@ export default function UserDetailPanel({ profileId, onClose }) {
         {/* ── Header ── */}
         <div style={{
           display: 'flex', alignItems: 'flex-start', gap: '0.875rem',
-          padding: '1.25rem 1.25rem 0',
+          padding: isPhone ? 'max(1rem, env(safe-area-inset-top)) 1rem 0' : '1.25rem 1.25rem 0',
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flex: 1, minWidth: 0 }}>
             <Avatar url={data?.profile?.avatar_url} name={data?.profile?.full_name} size={44} />
@@ -162,7 +164,8 @@ export default function UserDetailPanel({ profileId, onClose }) {
           {/* Close button */}
           <button
             onClick={onClose}
-            style={{ width: 32, height: 32, borderRadius: '50%', background: BONE, border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, color: SAGE }}
+            aria-label="Close"
+            style={{ width: isPhone ? 44 : 32, height: isPhone ? 44 : 32, borderRadius: '50%', background: BONE, border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, color: SAGE }}
           >
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
           </button>
@@ -171,8 +174,9 @@ export default function UserDetailPanel({ profileId, onClose }) {
         {/* ── Tab bar ── */}
         <div style={{
           display: 'flex', gap: 0,
-          margin: '1rem 1.25rem 0',
+          margin: isPhone ? '0.75rem 1rem 0' : '1rem 1.25rem 0',
           borderBottom: '1px solid rgba(25,37,36,0.07)',
+          overflowX: 'auto', flexShrink: 0, scrollbarWidth: 'none',
         }}>
           {TABS.map(t => {
             const active = activeTab === t.id;
@@ -181,8 +185,8 @@ export default function UserDetailPanel({ profileId, onClose }) {
                 key={t.id}
                 onClick={() => setActiveTab(t.id)}
                 style={{
-                  padding: '0.5rem 0.75rem',
-                  fontSize: '0.78rem',
+                  padding: isPhone ? '0.75rem 0.85rem' : '0.5rem 0.75rem',
+                  fontSize: isPhone ? '0.88rem' : '0.78rem',
                   fontWeight: active ? 700 : 500,
                   color: active ? INK : SAGE,
                   background: 'none',
@@ -201,7 +205,7 @@ export default function UserDetailPanel({ profileId, onClose }) {
         </div>
 
         {/* ── Body (scrollable) ── */}
-        <div style={{ flex: 1, overflow: 'auto', padding: '1rem 1.25rem 2rem' }}>
+        <div id="user-detail-scroll" style={{ flex: 1, overflow: 'auto', padding: isPhone ? '1rem 1rem 2rem' : '1rem 1.25rem 2rem', WebkitOverflowScrolling: 'touch' }}>
           {data === undefined ? (
             <div style={{ padding: '2rem 0', textAlign: 'center', color: SAGE, fontSize: '0.85rem' }}>
               Loading profile data…
@@ -216,7 +220,7 @@ export default function UserDetailPanel({ profileId, onClose }) {
 
               {/* ── Review actions (unverified or rejected users) ── */}
               {!data.profile.is_verified && (
-                <ReviewActions profile={data.profile} />
+                <ReviewActions key={data.profile._id} profile={data.profile} />
               )}
 
               {/* ── Danger Zone ── */}
@@ -282,6 +286,17 @@ export default function UserDetailPanel({ profileId, onClose }) {
             </>
           )}
         </div>
+
+        {isPhone && data?.profile && !data.profile.is_verified && (
+          <div style={{ flexShrink: 0, padding: '0.625rem 1rem calc(0.625rem + env(safe-area-inset-bottom))', borderTop: '1px solid rgba(25,37,36,0.08)', background: '#fff' }}>
+            <button
+              onClick={() => document.getElementById('review-actions')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+              style={{ width: '100%', minHeight: 50, borderRadius: 14, border: 'none', background: '#166534', color: '#fff', fontSize: '1rem', fontWeight: 700, fontFamily: 'inherit', cursor: 'pointer' }}
+            >
+              {data.profile.is_rejected ? 'Grant access ↓' : 'Approve or reject ↓'}
+            </button>
+          </div>
+        )}
       </div>
     </>
   );
@@ -639,6 +654,7 @@ const REJECTION_TEMPLATES = [
 ];
 
 function ReviewActions({ profile }) {
+  const isPhone = useIsPhone();
   const isRejected = profile.is_rejected === true;
   // Lets an admin approve a not-yet-verified signup under the OTHER role than
   // what they picked at signup (e.g. filled out the creator form by mistake).
@@ -745,8 +761,10 @@ function ReviewActions({ profile }) {
     }
   }
 
+  const tap = isPhone ? { flex: '1 1 0', minHeight: 48, fontSize: '0.95rem', borderRadius: 14 } : {};
+
   const pillStyle = (active) => ({
-    padding: '0.4rem 0.75rem', borderRadius: '0.5rem', fontSize: '0.75rem', fontWeight: 600,
+    padding: isPhone ? '0.6rem 0.875rem' : '0.4rem 0.75rem', minHeight: isPhone ? 44 : undefined, borderRadius: '0.5rem', fontSize: isPhone ? '0.85rem' : '0.75rem', fontWeight: 600,
     background: active ? INK : 'rgba(255,255,255,0.7)',
     color: active ? '#fff' : SLATE,
     border: active ? `1px solid ${INK}` : '1px solid rgba(25,37,36,0.1)',
@@ -754,9 +772,10 @@ function ReviewActions({ profile }) {
   });
 
   return (
-    <div style={{
+    <div id="review-actions" style={{
       marginTop: '2rem',
-      padding: '1rem 1.25rem',
+      padding: isPhone ? '1rem' : '1rem 1.25rem',
+      scrollMarginTop: '0.75rem',
       background: 'rgba(209,235,219,0.30)',
       border: '1px solid rgba(74,155,127,0.25)',
       borderRadius: '0.75rem',
@@ -818,10 +837,21 @@ function ReviewActions({ profile }) {
 
       {/* Checklist */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', marginBottom: '0.75rem' }}>
-        <label style={{ fontSize: '0.72rem', color: SLATE, fontWeight: 600 }}>Verification checklist</label>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+          <label style={{ fontSize: '0.72rem', color: SLATE, fontWeight: 600 }}>Verification checklist</label>
+          {isPhone && !allChecked && (
+            <button
+              type="button"
+              onClick={() => setCheckedItems(new Set(checklist))}
+              style={{ minHeight: 36, padding: '0 0.75rem', borderRadius: 999, border: '1px solid rgba(22,101,52,0.25)', background: 'rgba(255,255,255,0.8)', color: '#166534', fontSize: '0.8rem', fontWeight: 600, fontFamily: 'inherit', cursor: 'pointer' }}
+            >
+              Tick all
+            </button>
+          )}
+        </div>
         {checklist.map(item => (
-          <label key={item} style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.78rem', color: SLATE, cursor: 'pointer' }}>
-            <input type="checkbox" checked={checkedItems.has(item)} onChange={() => toggleItem(item)} />
+          <label key={item} style={{ display: 'flex', alignItems: 'center', gap: isPhone ? '0.7rem' : '0.45rem', fontSize: isPhone ? '0.92rem' : '0.78rem', color: SLATE, cursor: 'pointer', minHeight: isPhone ? 44 : undefined }}>
+            <input type="checkbox" checked={checkedItems.has(item)} onChange={() => toggleItem(item)} style={isPhone ? { width: 22, height: 22, flexShrink: 0 } : undefined} />
             {item}
           </label>
         ))}
@@ -841,7 +871,7 @@ function ReviewActions({ profile }) {
             <button
               onClick={onApproveClick}
               disabled={busy || !allChecked}
-              style={{ padding: '0.45rem 1.125rem', borderRadius: '0.5rem', background: '#166534', color: '#fff', fontSize: '0.8rem', fontWeight: 600, border: 'none', cursor: busy || !allChecked ? 'not-allowed' : 'pointer', opacity: busy || !allChecked ? 0.55 : 1, fontFamily: 'inherit', transition: 'opacity 150ms' }}
+              style={{ padding: '0.45rem 1.125rem', borderRadius: '0.5rem', background: '#166534', color: '#fff', fontSize: '0.8rem', fontWeight: 600, border: 'none', cursor: busy || !allChecked ? 'not-allowed' : 'pointer', opacity: busy || !allChecked ? 0.55 : 1, fontFamily: 'inherit', transition: 'opacity 150ms', ...(isPhone ? { flex: '1 1 100%', minHeight: 50, fontSize: '1rem', borderRadius: 14 } : {}) }}
             >
               {busy ? 'Approving…' : confirmingSwitch ? `Yes, approve as ${approveAsRole}` : isRejected ? '✓ Grant Access' : '✓ Confirm Approval'}
             </button>
@@ -849,7 +879,7 @@ function ReviewActions({ profile }) {
               <button
                 onClick={() => setConfirmingSwitch(false)}
                 disabled={busy}
-                style={{ padding: '0.45rem 1rem', borderRadius: '0.5rem', background: 'transparent', color: SAGE, fontSize: '0.8rem', border: '1px solid rgba(25,37,36,0.1)', cursor: busy ? 'not-allowed' : 'pointer', fontFamily: 'inherit' }}
+                style={{ padding: '0.45rem 1rem', borderRadius: '0.5rem', background: 'transparent', color: SAGE, fontSize: '0.8rem', border: '1px solid rgba(25,37,36,0.1)', cursor: busy ? 'not-allowed' : 'pointer', fontFamily: 'inherit', ...tap }}
               >
                 Cancel
               </button>
@@ -858,7 +888,7 @@ function ReviewActions({ profile }) {
               <button
                 onClick={() => setRejecting(true)}
                 disabled={busy}
-                style={{ padding: '0.45rem 1rem', borderRadius: '0.5rem', background: 'transparent', color: '#991B1B', fontSize: '0.8rem', fontWeight: 500, border: '1px solid rgba(153,27,27,0.2)', cursor: busy ? 'not-allowed' : 'pointer', fontFamily: 'inherit' }}
+                style={{ padding: '0.45rem 1rem', borderRadius: '0.5rem', background: 'transparent', color: '#991B1B', fontSize: '0.8rem', fontWeight: 500, border: '1px solid rgba(153,27,27,0.2)', cursor: busy ? 'not-allowed' : 'pointer', fontFamily: 'inherit', ...tap }}
               >
                 ✕ Reject
               </button>
@@ -873,7 +903,7 @@ function ReviewActions({ profile }) {
                 key={t.label}
                 type="button"
                 onClick={() => setReason(t.text)}
-                style={{ padding: '0.3rem 0.6rem', borderRadius: '0.5rem', background: 'rgba(255,255,255,0.7)', color: '#991B1B', fontSize: '0.7rem', fontWeight: 500, border: '1px solid rgba(153,27,27,0.2)', cursor: 'pointer', fontFamily: 'inherit' }}
+                style={{ padding: '0.3rem 0.6rem', borderRadius: '0.5rem', background: 'rgba(255,255,255,0.7)', color: '#991B1B', fontSize: '0.7rem', fontWeight: 500, border: '1px solid rgba(153,27,27,0.2)', cursor: 'pointer', fontFamily: 'inherit', ...(isPhone ? { minHeight: 40, padding: '0 0.75rem', fontSize: '0.82rem' } : {}) }}
               >
                 {t.label}
               </button>
@@ -883,20 +913,20 @@ function ReviewActions({ profile }) {
             placeholder="Optional rejection reason (will be included in the email)"
             value={reason}
             onChange={e => setReason(e.target.value)}
-            rows={4}
-            style={{ width: '100%', padding: '0.5rem 0.7rem', borderRadius: '0.5rem', border: '1px solid rgba(25,37,36,0.15)', fontSize: '0.78rem', fontFamily: 'inherit', resize: 'vertical', outline: 'none', color: INK, lineHeight: 1.5 }}
+            rows={isPhone ? 6 : 4}
+            style={{ width: '100%', padding: '0.5rem 0.7rem', borderRadius: '0.5rem', border: '1px solid rgba(25,37,36,0.15)', fontSize: isPhone ? '16px' : '0.78rem', fontFamily: 'inherit', resize: 'vertical', outline: 'none', color: INK, lineHeight: 1.5 }}
           />
           <div style={{ display: 'flex', gap: '0.5rem' }}>
             <button
               onClick={handleReject}
               disabled={busy}
-              style={{ padding: '0.4rem 0.875rem', borderRadius: '0.5rem', background: '#FEE2E2', color: '#991B1B', fontSize: '0.78rem', fontWeight: 600, border: '1px solid rgba(153,27,27,0.15)', cursor: busy ? 'not-allowed' : 'pointer', fontFamily: 'inherit' }}
+              style={{ padding: '0.4rem 0.875rem', borderRadius: '0.5rem', background: '#FEE2E2', color: '#991B1B', fontSize: '0.78rem', fontWeight: 600, border: '1px solid rgba(153,27,27,0.15)', cursor: busy ? 'not-allowed' : 'pointer', fontFamily: 'inherit', ...tap }}
             >
               {busy ? 'Sending…' : 'Send Rejection'}
             </button>
             <button
               onClick={() => { setRejecting(false); setReason(''); }}
-              style={{ padding: '0.4rem 0.875rem', borderRadius: '0.5rem', background: 'transparent', color: SAGE, fontSize: '0.78rem', border: '1px solid rgba(25,37,36,0.1)', cursor: 'pointer', fontFamily: 'inherit' }}
+              style={{ padding: '0.4rem 0.875rem', borderRadius: '0.5rem', background: 'transparent', color: SAGE, fontSize: '0.78rem', border: '1px solid rgba(25,37,36,0.1)', cursor: 'pointer', fontFamily: 'inherit', ...tap }}
             >
               Cancel
             </button>
@@ -918,7 +948,7 @@ function ReviewActions({ profile }) {
           onChange={e => setNote(e.target.value)}
           placeholder="Internal note (not shown to applicant)…"
           rows={2}
-          style={{ width: '100%', padding: '0.4rem 0.6rem', borderRadius: '0.4rem', border: '1px solid rgba(25,37,36,0.12)', fontSize: '0.75rem', fontFamily: 'inherit', resize: 'vertical', outline: 'none', color: INK }}
+          style={{ width: '100%', padding: '0.4rem 0.6rem', borderRadius: '0.4rem', border: '1px solid rgba(25,37,36,0.12)', fontSize: isPhone ? '16px' : '0.75rem', fontFamily: 'inherit', resize: 'vertical', outline: 'none', color: INK }}
         />
         {noteDirty && (
           <button

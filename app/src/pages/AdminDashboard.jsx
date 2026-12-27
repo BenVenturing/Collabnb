@@ -3,6 +3,7 @@ import { useNavigate, NavLink } from 'react-router-dom';
 import { useQuery } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 import { useAuth } from '../contexts/AuthContext';
+import useIsPhone from '../lib/useIsPhone';
 import Users from './admin/Users';
 import SuggestionsModeration from './admin/SuggestionsModeration';
 import UserMessages from './admin/UserMessages';
@@ -176,16 +177,24 @@ export default function AdminDashboard() {
   const [openSubGroups, setOpenSubGroups] = useState({});
   const [usersInitialView, setUsersInitialView] = useState(null);
   const [navSearch, setNavSearch] = useState('');
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsedPref, setSidebarCollapsed] = useState(false);
+  const isPhone = useIsPhone();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const sidebarCollapsed = isPhone ? false : sidebarCollapsedPref;
   const unreadCount = useQuery(api.messages.getUnreadCount);
   const adminUnread = useQuery(api.adminThreads.unreadCount) ?? 0;
   const crashUnresolved = useQuery(api.crashReports.unresolvedCount) ?? 0;
   const pendingApprovals = useQuery(api.contracts.getPendingChargeApprovals)?.length ?? 0;
   const pendingAmbassadors = useQuery(api.ambassadors.pendingApplicationCount) ?? 0;
   const adminSettings = useQuery(api.admin.getSettings);
+  const phoneProfiles = useQuery(api.profiles.getAll, isPhone ? {} : 'skip');
+  const pendingCreators = (phoneProfiles || []).filter(p =>
+    p.is_rejected !== true && p.is_verified !== true && (p.role === 'creator' || p.pending_role === 'creator')
+  ).length;
 
   // Manual nav clears any deep-linked Users sub-view (e.g. Overview → pending).
-  const selectSection = (id) => { setUsersInitialView(null); setActiveSection(id); };
+  const selectSection = (id) => { setUsersInitialView(null); setActiveSection(id); setDrawerOpen(false); };
+  const openPendingCreators = () => { setUsersInitialView('pending'); setActiveSection('users'); setDrawerOpen(false); };
 
   useEffect(() => {
     const handler = (e) => {
@@ -423,10 +432,23 @@ export default function AdminDashboard() {
       <div style={{ display: 'flex', minHeight: '100dvh', fontFamily: 'Satoshi, sans-serif', position: 'relative', zIndex: 10 }}>
 
         {/* ── Sidebar ─────────────────────────────────────────────────────────── */}
+        {isPhone && drawerOpen && (
+          <div
+            onClick={() => setDrawerOpen(false)}
+            style={{ position: 'fixed', inset: 0, zIndex: 590, background: 'rgba(25,37,36,0.35)' }}
+          />
+        )}
         <aside style={{
-          width: sidebarCollapsed ? 64 : 232,
+          width: sidebarCollapsed ? 64 : isPhone ? 'min(300px, 86vw)' : 232,
           flexShrink: 0,
-          background: 'rgba(255,255,255,0.60)',
+          ...(isPhone ? {
+            position: 'fixed', top: 0, left: 0, bottom: 0, zIndex: 600,
+            transform: drawerOpen ? 'translateX(0)' : 'translateX(-105%)',
+            transition: 'transform 0.22s ease',
+            overflowY: 'auto',
+            paddingTop: 'max(1.5rem, env(safe-area-inset-top))',
+          } : {}),
+          background: isPhone ? 'rgba(247,245,242,0.97)' : 'rgba(255,255,255,0.60)',
           backdropFilter: 'blur(24px) saturate(160%)',
           WebkitBackdropFilter: 'blur(24px) saturate(160%)',
           borderRight: '1px solid rgba(255,255,255,0.65)',
@@ -445,10 +467,10 @@ export default function AdminDashboard() {
               </div>
             )}
             <button
-              onClick={() => setSidebarCollapsed(c => !c)}
-              title={sidebarCollapsed ? 'Expand panel' : 'Collapse panel'}
-              aria-label={sidebarCollapsed ? 'Expand panel' : 'Collapse panel'}
-              style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 30, height: 30, flexShrink: 0, borderRadius: '0.5rem', border: '1px solid rgba(25,37,36,0.1)', background: 'rgba(255,255,255,0.6)', color: '#3C5759', cursor: 'pointer' }}
+              onClick={() => (isPhone ? setDrawerOpen(false) : setSidebarCollapsed(c => !c))}
+              title={isPhone ? 'Close menu' : sidebarCollapsed ? 'Expand panel' : 'Collapse panel'}
+              aria-label={isPhone ? 'Close menu' : sidebarCollapsed ? 'Expand panel' : 'Collapse panel'}
+              style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: isPhone ? 40 : 30, height: isPhone ? 40 : 30, flexShrink: 0, borderRadius: '0.5rem', border: '1px solid rgba(25,37,36,0.1)', background: 'rgba(255,255,255,0.6)', color: '#3C5759', cursor: 'pointer' }}
             >
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <rect x="3" y="3" width="18" height="18" rx="2"/>
@@ -569,37 +591,57 @@ export default function AdminDashboard() {
         </aside>
 
         {/* ── Main content ─────────────────────────────────────────────────────── */}
-        <main style={{ flex: 1, overflow: 'auto' }}>
+        <main style={{ flex: 1, minWidth: 0, overflow: 'auto' }}>
           {/* Top bar */}
           <div style={{
-            height: 52,
+            ...(isPhone ? { position: 'sticky', top: 0, zIndex: 50, paddingTop: 'env(safe-area-inset-top)', minHeight: 56 } : { height: 52 }),
             borderBottom: '1px solid rgba(255,255,255,0.45)',
             background: 'rgba(255,255,255,0.48)',
             backdropFilter: 'blur(18px) saturate(150%)',
             WebkitBackdropFilter: 'blur(18px) saturate(150%)',
             display: 'flex', alignItems: 'center',
-            padding: '0 2rem', gap: '0.75rem',
+            padding: isPhone ? '0 0.75rem' : '0 2rem', gap: '0.75rem',
           }}>
-            <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem', color: '#646B62' }}>
-              <span style={{ display: 'flex', alignItems: 'center' }}>{ICONS[activeSection] || ICONS.marketing}</span>
-              {activeLabel}
+            {isPhone && (
+              <button
+                onClick={() => setDrawerOpen(true)}
+                aria-label="Open menu"
+                style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 44, height: 44, flexShrink: 0, borderRadius: '0.75rem', border: '1px solid rgba(25,37,36,0.1)', background: 'rgba(255,255,255,0.75)', color: '#192524', cursor: 'pointer' }}
+              >
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+              </button>
+            )}
+            <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: isPhone ? '0.85rem' : '0.8rem', color: '#646B62', minWidth: 0, flex: isPhone ? 1 : undefined, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }}>
+              <span style={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>{ICONS[activeSection] || ICONS.marketing}</span>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{activeLabel}</span>
             </span>
+            {isPhone && (
+              <button
+                onClick={openPendingCreators}
+                style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', height: 40, padding: '0 0.875rem', flexShrink: 0, borderRadius: 999, border: 'none', background: '#192524', color: '#fff', fontSize: '0.82rem', fontWeight: 600, fontFamily: 'inherit', cursor: 'pointer' }}
+              >
+                Approve
+                {pendingCreators > 0 && (
+                  <span style={{ background: '#D1EBDB', color: '#166534', borderRadius: 999, padding: '0 0.45rem', fontSize: '0.72rem', fontWeight: 700, lineHeight: 1.7 }}>{pendingCreators}</span>
+                )}
+              </button>
+            )}
           </div>
 
           {/* Panel content — glass card wrapper */}
-          <div style={{ padding: '1.5rem', minHeight: 'calc(100dvh - 52px)' }}>
+          <div style={{ padding: isPhone ? '0.5rem 0.5rem calc(0.5rem + env(safe-area-inset-bottom))' : '1.5rem', minHeight: 'calc(100dvh - 52px)' }}>
             <div style={{
               background: 'rgba(255,255,255,0.58)',
               backdropFilter: 'blur(24px) saturate(160%)',
               WebkitBackdropFilter: 'blur(24px) saturate(160%)',
-              borderRadius: '1.25rem',
+              borderRadius: isPhone ? '1rem' : '1.25rem',
               border: '1px solid rgba(255,255,255,0.72)',
               boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.9), 0 8px 32px rgba(25,37,36,0.08)',
               overflow: 'hidden',
-              minHeight: 'calc(100dvh - 52px - 3rem)',
+              minHeight: isPhone ? 'calc(100dvh - 56px - 1rem)' : 'calc(100dvh - 52px - 3rem)',
             }}>
               {activeSection === 'users'
-                ? <Users initialTab={usersInitialView} />
+                ? <Users key={usersInitialView || 'default'} initialTab={usersInitialView} />
                 : <ActivePanel sidebarCollapsed={sidebarCollapsed} setSidebarCollapsed={setSidebarCollapsed} />}
             </div>
           </div>

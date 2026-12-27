@@ -3,6 +3,7 @@ import { useQuery, useMutation } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
 import UserDetailPanel from '../../components/admin/UserDetailPanel';
 import { formatDate as fmtDate } from '../../lib/dateUtils';
+import useIsPhone from '../../lib/useIsPhone';
 
 const INK   = '#192524';
 const SLATE = '#3C5759';
@@ -123,6 +124,162 @@ function RowReviewActions({ p, onReview }) {
   );
 }
 
+function fmtFollowers(n) {
+  if (!n) return null;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return String(n);
+}
+
+function socialLinks(p) {
+  const out = [];
+  if (p.instagram_handle) {
+    const h = p.instagram_handle.replace(/^@+/, '');
+    out.push({ key: 'ig', label: `@${h}`, platform: 'Instagram', followers: p.metrics_instagram_followers, href: `https://instagram.com/${h}` });
+  }
+  if (p.tiktok_handle) {
+    const h = p.tiktok_handle.replace(/^@+/, '');
+    out.push({ key: 'tt', label: `@${h}`, platform: 'TikTok', followers: p.metrics_tiktok_followers, href: `https://tiktok.com/@${h}` });
+  }
+  if (p.youtube_handle) {
+    const h = p.youtube_handle;
+    out.push({ key: 'yt', label: h.startsWith('http') ? 'YouTube' : `@${h.replace(/^@+/, '')}`, platform: 'YouTube', followers: p.metrics_youtube_subscribers, href: h.startsWith('http') ? h : `https://youtube.com/@${h.replace(/^@+/, '')}` });
+  }
+  return out;
+}
+
+function UserCard({ p, claim, tab, onOpen }) {
+  const rejectProfile = useMutation(api.gates.rejectProfile);
+  const nudgeFinishSignup = useMutation(api.gates.nudgeFinishSignup);
+  const [busy, setBusy] = useState(null);
+  const [done, setDone] = useState(null);
+  const isPending = p.is_verified !== true && !p.is_rejected;
+  const role = p.pending_role || p.role;
+  const links = socialLinks(p);
+  const location = [p.city, p.region].filter(Boolean).join(', ');
+
+  const bigBtn = {
+    flex: 1, minHeight: 48, padding: '0 1rem', borderRadius: 14, cursor: 'pointer',
+    fontSize: '0.95rem', fontWeight: 600, fontFamily: 'inherit',
+    display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem',
+  };
+
+  const reject = async () => {
+    if (!window.confirm(`Reject ${p.full_name}? They'll receive a rejection email.`)) return;
+    setBusy('reject');
+    try { await rejectProfile({ profileId: p._id }); }
+    finally { setBusy(null); }
+  };
+
+  const nudge = async () => {
+    setBusy('nudge');
+    setDone(null);
+    try {
+      const res = await nudgeFinishSignup({ profileId: p._id });
+      setDone(res?.ok ? 'sent' : 'error');
+    } catch {
+      setDone('error');
+    } finally {
+      setBusy(null);
+      setTimeout(() => setDone(null), 3000);
+    }
+  };
+
+  return (
+    <div style={{ ...GLASS, borderRadius: 18, padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+      <button
+        onClick={onOpen}
+        style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', background: 'none', border: 'none', padding: 0, textAlign: 'left', cursor: 'pointer', fontFamily: 'inherit', width: '100%' }}
+      >
+        <Avatar url={p.avatar_url} name={p.full_name} size={48} />
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div style={{ fontWeight: 700, fontSize: '1rem', color: INK, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.full_name || 'No name'}</div>
+          <div style={{ color: SAGE, fontSize: '0.8rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.email}</div>
+          <div style={{ color: SAGE, fontSize: '0.75rem', marginTop: '0.1rem' }}>
+            {[location, `Joined ${fmtDate(p._creationTime)}`].filter(Boolean).join(' · ')}
+          </div>
+        </div>
+      </button>
+
+      <div style={{ display: 'flex', gap: '0.3rem', flexWrap: 'wrap' }}>
+        {role === 'creator'
+          ? <Badge bg="#E0F2FE" color="#0369A1">Creator</Badge>
+          : <Badge bg="#FEF3C7" color="#92400E">Host</Badge>}
+        {isPending && <Badge bg="#FEF3C7" color="#92400E">Pending</Badge>}
+        {p.pending_role && <Badge bg="#DBEAFE" color="#1D4ED8">Switching to {p.pending_role}</Badge>}
+        {p.clerk_registered
+          ? <Badge bg="#DCFCE7" color="#166534">Full account</Badge>
+          : <Badge bg="rgba(25,37,36,0.06)" color={SAGE}>Email only</Badge>}
+        {claim && (claim.opened
+          ? <Badge bg="#DCFCE7" color="#166534">Via link · opened</Badge>
+          : <Badge bg="#FEF3C7" color="#92400E">Via link · not clicked</Badge>)}
+        {p.is_founder && !p.is_rejected && <Badge bg={MINT} color="#166534">Founder</Badge>}
+        {p.referred_by && <Badge bg="#EDE9FE" color="#5B21B6">Referred</Badge>}
+        {p.interview_requested && !p.is_rejected && <Badge bg="#DBEAFE" color="#1D4ED8">Interview</Badge>}
+        {p.reverification_requested_at != null && <Badge bg="#FEF3C7" color="#92400E">Re-verify</Badge>}
+      </div>
+
+      {links.length > 0 ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+          {links.map(l => (
+            <a
+              key={l.key}
+              href={l.href}
+              target="_blank"
+              rel="noreferrer"
+              style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', minHeight: 44, padding: '0 0.875rem', borderRadius: 12, background: 'rgba(255,255,255,0.75)', border: '1px solid rgba(25,37,36,0.08)', color: INK, textDecoration: 'none', fontSize: '0.88rem' }}
+            >
+              <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <span style={{ color: SAGE, fontSize: '0.75rem', marginRight: '0.4rem' }}>{l.platform}</span>
+                <span style={{ fontWeight: 600 }}>{l.label}</span>
+              </span>
+              <span style={{ flexShrink: 0, fontWeight: 700, color: SLATE }}>
+                {fmtFollowers(l.followers) ? `${fmtFollowers(l.followers)} ${l.key === 'yt' ? 'subs' : 'followers'}` : '↗'}
+              </span>
+            </a>
+          ))}
+        </div>
+      ) : (
+        <div style={{ fontSize: '0.8rem', color: SAGE }}>No socials added</div>
+      )}
+
+      {tab === 'rejected' && p.rejection_reason && (
+        <div style={{ color: '#991B1B', fontSize: '0.78rem', lineHeight: 1.45, maxHeight: '4.4em', overflow: 'hidden' }}>Reason: {p.rejection_reason}</div>
+      )}
+
+      {isPending ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+          <div style={{ display: 'flex', gap: '0.5rem' }}>
+            <button onClick={onOpen} style={{ ...bigBtn, background: '#166534', border: 'none', color: '#fff' }}>
+              Review &amp; approve
+            </button>
+            <button
+              onClick={reject}
+              disabled={busy === 'reject'}
+              style={{ ...bigBtn, flex: '0 0 auto', background: 'transparent', border: '1px solid rgba(153,27,27,0.3)', color: '#991B1B', opacity: busy === 'reject' ? 0.6 : 1 }}
+            >
+              {busy === 'reject' ? '…' : 'Reject'}
+            </button>
+          </div>
+          {!p.clerk_registered && (
+            <button
+              onClick={nudge}
+              disabled={busy === 'nudge'}
+              style={{ ...bigBtn, flex: 'none', minHeight: 44, fontSize: '0.85rem', background: 'rgba(255,255,255,0.7)', border: '1px solid rgba(25,37,36,0.12)', color: SLATE, opacity: busy === 'nudge' ? 0.6 : 1 }}
+            >
+              {busy === 'nudge' ? 'Sending…' : done === 'sent' ? 'Sent ✓' : done === 'error' ? 'Failed' : 'Email a finish-signup link'}
+            </button>
+          )}
+        </div>
+      ) : (
+        <button onClick={onOpen} style={{ ...bigBtn, flex: 'none', minHeight: 44, background: 'rgba(255,255,255,0.75)', border: '1px solid rgba(25,37,36,0.1)', color: SLATE }}>
+          Open profile
+        </button>
+      )}
+    </div>
+  );
+}
+
 function CountBadge({ n, variant = 'green' }) {
   if (!n) return null;
   const colors = {
@@ -137,12 +294,12 @@ function CountBadge({ n, variant = 'green' }) {
   );
 }
 
-function TabBtn({ active, onClick, children }) {
+function TabBtn({ active, onClick, children, big }) {
   return (
     <button
       onClick={onClick}
       style={{
-        padding: '0.4rem 0.875rem', borderRadius: 999, fontSize: '0.82rem',
+        padding: big ? '0 1rem' : '0.4rem 0.875rem', minHeight: big ? 40 : undefined, flexShrink: 0, borderRadius: 999, fontSize: big ? '0.9rem' : '0.82rem',
         fontWeight: active ? 600 : 400,
         background: active ? INK : 'transparent',
         color: active ? '#fff' : SLATE,
@@ -177,7 +334,8 @@ const TH_STYLE = { padding: '0.7rem 1rem', textAlign: 'left', fontSize: '0.68rem
 const TD_STYLE = { padding: '0.8rem 1rem', verticalAlign: 'top' };
 
 export default function Users({ initialTab } = {}) {
-  const [tab, setTab]               = useState(initialTab || 'creators');
+  const isPhone = useIsPhone();
+  const [tab, setTab]               = useState(initialTab || (isPhone ? 'pending' : 'creators'));
   const [search, setSearch]         = useState('');
   const [acctFilter, setAcctFilter] = useState('all');
   const [copied, setCopied]         = useState(false);
@@ -237,19 +395,21 @@ export default function Users({ initialTab } = {}) {
   ];
 
   return (
-    <div style={{ padding: '2rem 2.5rem', maxWidth: 1180 }}>
+    <div style={{ padding: isPhone ? '1rem 0.875rem 1.5rem' : '2rem 2.5rem', maxWidth: 1180 }}>
       {/* ── Title ── */}
       <h1 style={{ fontFamily: 'Cabinet Grotesk, sans-serif', fontSize: '1.5rem', fontWeight: 700, color: INK, letterSpacing: '-0.025em', margin: 0 }}>
         Users
       </h1>
-      <p style={{ fontSize: '0.85rem', color: SAGE, marginTop: '0.3rem', marginBottom: '1.25rem' }}>
+      <p style={{ fontSize: '0.85rem', color: SAGE, marginTop: '0.3rem', marginBottom: isPhone ? '0.875rem' : '1.25rem' }}>
         Everyone in the pipeline — review, approve, and manage signups in one place.
       </p>
 
       {/* ── Stat tiles ── */}
-      <div style={{ display: 'flex', gap: '0.75rem', marginBottom: '0.75rem', flexWrap: 'wrap' }}>
+      <div style={isPhone
+        ? { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem', marginBottom: '0.75rem' }
+        : { display: 'flex', gap: '0.75rem', marginBottom: '0.75rem', flexWrap: 'wrap' }}>
         {stats.map(s => (
-          <div key={s.label} style={{ ...GLASS, borderRadius: '1.25rem', padding: '0.875rem 1.25rem', display: 'flex', flexDirection: 'column', gap: '0.15rem', minWidth: 110 }}>
+          <div key={s.label} style={{ ...GLASS, borderRadius: '1.25rem', padding: isPhone ? '0.75rem 1rem' : '0.875rem 1.25rem', display: 'flex', flexDirection: 'column', gap: '0.15rem', minWidth: isPhone ? 0 : 110 }}>
             <span style={{ fontFamily: 'Cabinet Grotesk, sans-serif', fontSize: '1.5rem', fontWeight: 700, color: s.color, lineHeight: 1 }}>{s.value}</span>
             <span style={{ fontSize: '0.72rem', color: SAGE }}>{s.label}</span>
           </div>
@@ -257,17 +417,17 @@ export default function Users({ initialTab } = {}) {
       </div>
 
       {/* ── Tabs ── */}
-      <div style={{ ...GLASS, display: 'flex', gap: '0.2rem', marginBottom: '1rem', padding: '0.2rem', borderRadius: 999, width: 'fit-content' }}>
-        <TabBtn active={tab === 'pending'} onClick={() => setTab('pending')}>
+      <div style={{ ...GLASS, display: 'flex', gap: '0.2rem', marginBottom: '1rem', padding: '0.2rem', borderRadius: 999, width: isPhone ? '100%' : 'fit-content', maxWidth: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none' }}>
+        <TabBtn big={isPhone} active={tab === 'pending'} onClick={() => setTab('pending')}>
           Pending <CountBadge n={pending.length} variant="amber" />
         </TabBtn>
-        <TabBtn active={tab === 'creators'} onClick={() => setTab('creators')}>
+        <TabBtn big={isPhone} active={tab === 'creators'} onClick={() => setTab('creators')}>
           Creators <CountBadge n={creatorsAll.length} />
         </TabBtn>
-        <TabBtn active={tab === 'hosts'} onClick={() => setTab('hosts')}>
+        <TabBtn big={isPhone} active={tab === 'hosts'} onClick={() => setTab('hosts')}>
           Hosts <CountBadge n={hostsAll.length} />
         </TabBtn>
-        <TabBtn active={tab === 'rejected'} onClick={() => setTab('rejected')}>
+        <TabBtn big={isPhone} active={tab === 'rejected'} onClick={() => setTab('rejected')}>
           Rejected <CountBadge n={rejectedAll.length} variant="red" />
         </TabBtn>
       </div>
@@ -279,7 +439,7 @@ export default function Users({ initialTab } = {}) {
             value={search}
             onChange={e => setSearch(e.target.value)}
             placeholder="Search name, email, city…"
-            style={{ ...GLASS, flex: 1, minWidth: 200, padding: '0.45rem 0.875rem', borderRadius: 999, fontSize: '0.82rem', fontFamily: 'inherit', color: INK, outline: 'none' }}
+            style={{ ...GLASS, flex: 1, minWidth: isPhone ? '100%' : 200, padding: isPhone ? '0.7rem 1rem' : '0.45rem 0.875rem', borderRadius: 999, fontSize: isPhone ? '16px' : '0.82rem', fontFamily: 'inherit', color: INK, outline: 'none' }}
           />
           <div style={{ ...GLASS, display: 'flex', gap: '0.2rem', padding: '0.2rem', borderRadius: 999 }}>
             {[
@@ -291,7 +451,7 @@ export default function Users({ initialTab } = {}) {
                 key={key}
                 onClick={() => setAcctFilter(key)}
                 style={{
-                  padding: '0.35rem 0.75rem', borderRadius: 999, fontSize: '0.75rem',
+                  padding: isPhone ? '0 0.875rem' : '0.35rem 0.75rem', minHeight: isPhone ? 36 : undefined, borderRadius: 999, fontSize: isPhone ? '0.82rem' : '0.75rem',
                   fontWeight: acctFilter === key ? 700 : 400,
                   background: acctFilter === key ? INK : 'transparent',
                   color: acctFilter === key ? '#fff' : SLATE,
@@ -302,7 +462,7 @@ export default function Users({ initialTab } = {}) {
               </button>
             ))}
           </div>
-          <button
+          {!isPhone && <button
             onClick={copyAll}
             disabled={!filtered.length}
             style={{
@@ -314,11 +474,11 @@ export default function Users({ initialTab } = {}) {
             }}
           >
             {copied ? 'Copied!' : `Copy ${filtered.length} emails`}
-          </button>
+          </button>}
         </div>
-        <p style={{ fontSize: '0.72rem', color: SAGE, margin: '0.4rem 0 0' }}>
+        {!isPhone && <p style={{ fontSize: '0.72rem', color: SAGE, margin: '0.4rem 0 0' }}>
           Email only = we have their email but they haven't created a Collabnb account yet · Full account = they've signed up on the platform
-        </p>
+        </p>}
       </div>
 
       {/* ── Loading / empty ── */}
@@ -333,8 +493,23 @@ export default function Users({ initialTab } = {}) {
         </div>
       )}
 
+      {/* ── Phone: card list ── */}
+      {isPhone && !isLoading && filtered.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+          {filtered.map(p => (
+            <UserCard
+              key={p._id}
+              p={p}
+              tab={tab}
+              claim={claimByProfile[String(p._id)]}
+              onOpen={() => setSelectedProfileId(p._id)}
+            />
+          ))}
+        </div>
+      )}
+
       {/* ── User table ── */}
-      {!isLoading && filtered.length > 0 && (
+      {!isPhone && !isLoading && filtered.length > 0 && (
         <div style={{ ...GLASS, borderRadius: '1.25rem', overflowX: 'auto' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
             <thead>

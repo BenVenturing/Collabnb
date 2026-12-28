@@ -148,7 +148,32 @@ function socialLinks(p) {
   return out;
 }
 
-function UserCard({ p, claim, tab, onOpen }) {
+function statusOf(p) {
+  if (p.is_rejected === true) return 'rejected';
+  if (p.is_verified === true) return 'approved';
+  return 'pending';
+}
+
+function StatusBadge({ p }) {
+  const s = statusOf(p);
+  if (s === 'rejected') return <Badge bg="#FEE2E2" color="#991B1B">Rejected</Badge>;
+  if (s === 'approved') return <Badge bg="#DCFCE7" color="#166534">Approved</Badge>;
+  return <Badge bg="#FEF3C7" color="#92400E">Pending</Badge>;
+}
+
+function matchesSearch(p, raw) {
+  const q = raw.trim().toLowerCase();
+  if (!q) return true;
+  const qHandle = q.replace(/^@+/, '');
+  const ig = (p.instagram_handle || '').toLowerCase().replace(/^@+/, '');
+  const fields = [p.full_name, p.email, p.city, p.region].map(v => (v || '').toLowerCase());
+  return (
+    fields.some(f => f.includes(q) || (qHandle && f.includes(qHandle))) ||
+    (!!qHandle && ig.includes(qHandle))
+  );
+}
+
+function UserCard({ p, claim, tab, searching, onOpen }) {
   const rejectProfile = useMutation(api.gates.rejectProfile);
   const nudgeFinishSignup = useMutation(api.gates.nudgeFinishSignup);
   const [busy, setBusy] = useState(null);
@@ -205,7 +230,7 @@ function UserCard({ p, claim, tab, onOpen }) {
         {role === 'creator'
           ? <Badge bg="#E0F2FE" color="#0369A1">Creator</Badge>
           : <Badge bg="#FEF3C7" color="#92400E">Host</Badge>}
-        {isPending && <Badge bg="#FEF3C7" color="#92400E">Pending</Badge>}
+        {searching ? <StatusBadge p={p} /> : isPending && <Badge bg="#FEF3C7" color="#92400E">Pending</Badge>}
         {p.pending_role && <Badge bg="#DBEAFE" color="#1D4ED8">Switching to {p.pending_role}</Badge>}
         {p.clerk_registered
           ? <Badge bg="#DCFCE7" color="#166534">Full account</Badge>
@@ -243,7 +268,7 @@ function UserCard({ p, claim, tab, onOpen }) {
         <div style={{ fontSize: '0.8rem', color: SAGE }}>No socials added</div>
       )}
 
-      {tab === 'rejected' && p.rejection_reason && (
+      {(tab === 'rejected' || searching) && p.is_rejected && p.rejection_reason && (
         <div style={{ color: '#991B1B', fontSize: '0.78rem', lineHeight: 1.45, maxHeight: '4.4em', overflow: 'hidden' }}>Reason: {p.rejection_reason}</div>
       )}
 
@@ -356,11 +381,14 @@ export default function Users({ initialTab } = {}) {
   const hostsAll       = nonRejected.filter(p => p.role === 'host' && !unopenedClaim(p));
   const rejectedAll   = (allProfiles || []).filter(p => p.is_rejected === true);
 
-  const baseRows =
+  const searching = search.trim().length > 0;
+
+  const tabRows =
     tab === 'pending'  ? pending      :
     tab === 'creators' ? creatorsAll :
     tab === 'hosts'    ? hostsAll    :
     rejectedAll;
+  const baseRows = searching ? (allProfiles || []) : tabRows;
 
   const filtered = baseRows
     .filter(p => {
@@ -368,15 +396,7 @@ export default function Users({ initialTab } = {}) {
       if (acctFilter === 'has_account') return !!p.clerk_registered;
       return true;
     })
-    .filter(p => {
-      if (!search.trim()) return true;
-      const q = search.trim().toLowerCase();
-      return (
-        p.full_name?.toLowerCase().includes(q) ||
-        p.email?.toLowerCase().includes(q) ||
-        p.city?.toLowerCase().includes(q)
-      );
-    });
+    .filter(p => matchesSearch(p, search));
 
   const allEmails = filtered.map(p => p.email).filter(Boolean).join(', ');
 
@@ -438,7 +458,7 @@ export default function Users({ initialTab } = {}) {
           <input
             value={search}
             onChange={e => setSearch(e.target.value)}
-            placeholder="Search name, email, city…"
+            placeholder="Search everyone: name, email, city, @instagram…"
             style={{ ...GLASS, flex: 1, minWidth: isPhone ? '100%' : 200, padding: isPhone ? '0.7rem 1rem' : '0.45rem 0.875rem', borderRadius: 999, fontSize: isPhone ? '16px' : '0.82rem', fontFamily: 'inherit', color: INK, outline: 'none' }}
           />
           <div style={{ ...GLASS, display: 'flex', gap: '0.2rem', padding: '0.2rem', borderRadius: 999 }}>
@@ -477,7 +497,7 @@ export default function Users({ initialTab } = {}) {
           </button>}
         </div>
         {!isPhone && <p style={{ fontSize: '0.72rem', color: SAGE, margin: '0.4rem 0 0' }}>
-          Email only = we have their email but they haven't created a Collabnb account yet · Full account = they've signed up on the platform
+          Search looks across every tab · Email only = we have their email but they haven't created a Collabnb account yet · Full account = they've signed up on the platform
         </p>}
       </div>
 
@@ -485,9 +505,15 @@ export default function Users({ initialTab } = {}) {
       {isLoading && (
         <div style={{ color: SAGE, fontSize: '0.85rem', padding: '3rem 0', textAlign: 'center' }}>Loading…</div>
       )}
+      {!isLoading && searching && filtered.length > 0 && (
+        <p style={{ fontSize: '0.78rem', color: SLATE, margin: '0 0 0.75rem' }}>
+          {filtered.length} {filtered.length === 1 ? 'match' : 'matches'} across all tabs
+        </p>
+      )}
       {!isLoading && filtered.length === 0 && (
         <div style={{ ...GLASS, padding: '3rem', textAlign: 'center', color: SAGE, fontSize: '0.85rem', borderRadius: '1.25rem' }}>
-          {tab === 'rejected' ? 'No rejected users.'
+          {searching ? 'No one matches that search in any tab.'
+            : tab === 'rejected' ? 'No rejected users.'
             : baseRows.length === 0 ? 'Nobody here yet.'
             : 'No results match your filters.'}
         </div>
@@ -501,6 +527,7 @@ export default function Users({ initialTab } = {}) {
               key={p._id}
               p={p}
               tab={tab}
+              searching={searching}
               claim={claimByProfile[String(p._id)]}
               onOpen={() => setSelectedProfileId(p._id)}
             />
@@ -534,12 +561,13 @@ export default function Users({ initialTab } = {}) {
                       <div style={{ minWidth: 0 }}>
                         <div style={{ fontWeight: 600, color: INK, display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                           {p.full_name}
+                          {searching && <StatusBadge p={p} />}
                           {claimByProfile[String(p._id)] && (claimByProfile[String(p._id)].opened
                             ? <Badge bg="#DCFCE7" color="#166534">Via link · opened</Badge>
                             : <Badge bg="#FEF3C7" color="#92400E">Via link · not clicked yet</Badge>)}
                         </div>
                         <div style={{ color: SAGE, fontSize: '0.75rem' }}>{p.email}</div>
-                        {tab === 'rejected' && p.rejection_reason && (
+                        {(tab === 'rejected' || searching) && p.is_rejected && p.rejection_reason && (
                           <div style={{ color: '#991B1B', fontSize: '0.72rem', marginTop: '0.15rem' }}>Reason: {p.rejection_reason}</div>
                         )}
                       </div>
@@ -566,7 +594,7 @@ export default function Users({ initialTab } = {}) {
                   </td>
                   <td style={TD_STYLE}>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem', alignItems: 'flex-start' }}>
-                      {p.is_verified !== true && !p.is_rejected && <Badge bg="#FEF3C7" color="#92400E">Pending</Badge>}
+                      {!searching && p.is_verified !== true && !p.is_rejected && <Badge bg="#FEF3C7" color="#92400E">Pending</Badge>}
                       {p.pending_role && <Badge bg="#DBEAFE" color="#1D4ED8">Wants {p.pending_role}</Badge>}
                       {p.reverification_requested_at != null && <Badge bg="#FEF3C7" color="#92400E">Re-verify</Badge>}
                       {p.social_nudge_sent_at != null && !p.is_rejected && (
@@ -579,7 +607,7 @@ export default function Users({ initialTab } = {}) {
                       {p.beta && <Badge bg="#F3E8FF" color="#7E22CE">Beta</Badge>}
                       {p.referred_by && <Badge bg="#EDE9FE" color="#5B21B6">Referred</Badge>}
                       {p.interview_requested && !p.is_rejected && <Badge bg="#DBEAFE" color="#1D4ED8">Interview</Badge>}
-                      {p.is_rejected && <Badge bg="#FEE2E2" color="#991B1B">Rejected</Badge>}
+                      {!searching && p.is_rejected && <Badge bg="#FEE2E2" color="#991B1B">Rejected</Badge>}
                       {p.notification_prefs?.marketing === false && <Badge bg="rgba(25,37,36,0.06)" color={SAGE}>No marketing</Badge>}
                     </div>
                   </td>

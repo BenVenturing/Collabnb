@@ -2,7 +2,7 @@
    Collabnb — Main JavaScript
    ============================================================ */
 
-import { getProfileCounts, waitlistSignUp, updateWaitlistProfile } from './convex.js';
+import { getProfileCounts, getCreatorReach, waitlistSignUp, updateWaitlistProfile } from './convex.js';
 import { initFAQBubble } from './faq-bubble.js';
 import { initProductPreview } from './product-preview.js';
 
@@ -291,8 +291,38 @@ async function initCounters() {
     }
   }
 
+  // Rounds down so the public figure never overstates the real one.
+  function formatReach(n) {
+    const floor1 = (v) => Math.floor(v * 10) / 10;
+    if (n >= 1e6) return `${floor1(n / 1e6)}M`;
+    if (n >= 1e4) return `${Math.floor(n / 1e3)}K`;
+    return n.toLocaleString('en-US');
+  }
+
+  async function showCreatorReach() {
+    const reach = await getCreatorReach();
+    const box = document.querySelector('#creator-reach');
+    if (!reach || !box) return;
+    const fItem = document.querySelector('#reach-followers-item');
+    const vItem = document.querySelector('#reach-views-item');
+    const hasFollowers = reach.combinedFollowers > 0;
+    const hasViews = reach.combinedAvgViews > 0;
+    if (!hasFollowers && !hasViews) return;
+    if (hasFollowers) { document.querySelector('#reach-followers').textContent = formatReach(reach.combinedFollowers); fItem.style.display = ''; }
+    if (hasViews) { document.querySelector('#reach-views').textContent = formatReach(reach.combinedAvgViews); vItem.style.display = ''; }
+    box.classList.toggle('reach-grid--single', !(hasFollowers && hasViews));
+    box.style.display = '';
+    const caption = document.querySelector('#reach-caption');
+    if (caption) {
+      const n = Math.max(reach.creatorsWithFollowers, reach.creatorsWithViews);
+      caption.textContent = `From ${n} verified creator${n === 1 ? '' : 's'}' linked Instagram, TikTok and YouTube accounts.`;
+      caption.style.display = '';
+    }
+  }
+
   // Initial fetch
   await fetchCounts();
+  showCreatorReach();
 
   // Poll every 30 seconds for updates
   setInterval(fetchCounts, 30000);

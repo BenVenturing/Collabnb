@@ -14,6 +14,15 @@ for (const folder of [root, join(root, 'pricing')]) {
     if (name.endsWith('.html')) pages.push(join(folder, name));
   }
 }
+const guidesDir = join(root, 'guides');
+if (!existsSync(join(guidesDir, 'index.html'))) errors.push('Guides index missing');
+else {
+  pages.push(join(guidesDir, 'index.html'));
+  for (const name of readdirSync(guidesDir)) {
+    const page = join(guidesDir, name, 'index.html');
+    if (existsSync(page)) pages.push(page);
+  }
+}
 const redirects = readFileSync(join(root, '_redirects'), 'utf8').split('\n')
   .filter((line) => line.trim() && !line.startsWith('#'))
   .map((line) => line.trim().split(/\s+/)[0]);

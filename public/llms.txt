@@ -11,6 +11,23 @@ Collabnb is a host–creator collaboration platform. It is **not** a traditional
 
 The platform handles discovery, matching, messaging, and collaboration agreements between the two sides.
 
+## Guides
+
+Short answer pages for creators and boutique hotels, each answering one question in its first line: https://www.collabnb.com/guides/
+
+- [How do I get free hotel stays as a creator?](https://www.collabnb.com/guides/free-hotel-stays-for-creators/)
+- [How many followers do I need to work with hotels?](https://www.collabnb.com/guides/followers-needed-for-hotel-collabs/)
+- [How do I pitch a hotel for a collaboration?](https://www.collabnb.com/guides/hotel-pitch-email/)
+- [How much should I charge a hotel for content?](https://www.collabnb.com/guides/how-much-to-charge-hotels/)
+- [What should a travel creator media kit include?](https://www.collabnb.com/guides/travel-creator-media-kit/)
+- [Do I have to disclose a free hotel stay?](https://www.collabnb.com/guides/disclose-free-hotel-stay/)
+- [How do I find influencers for my hotel?](https://www.collabnb.com/guides/find-influencers-for-your-hotel/)
+- [Is influencer marketing worth it for a small hotel?](https://www.collabnb.com/guides/influencer-marketing-small-hotels/)
+- [How much do hotels pay influencers?](https://www.collabnb.com/guides/how-much-hotels-pay-influencers/)
+- [Should I give an influencer a free stay?](https://www.collabnb.com/guides/free-stay-for-influencers/)
+- [How do I spot fake influencers?](https://www.collabnb.com/guides/spot-fake-influencers/)
+- [What should a hotel influencer agreement include?](https://www.collabnb.com/guides/hotel-influencer-agreement/)
+
 ## Tech stack
 
 | Layer | Technology |

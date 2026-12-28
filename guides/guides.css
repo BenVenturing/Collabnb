@@ -1,0 +1,46 @@
+/* Answer pages: no JS, no blur, no background images, so they load fast. */
+:root {
+  --ink: #192524;
+  --slate: #3C5759;
+  --sage: #646B62;
+  --mint: #D1EBDB;
+  --bone: #EFECE9;
+  --hairline: rgba(25, 37, 36, 0.12);
+  --font-display: "Cabinet Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Satoshi", ui-sans-serif, system-ui, sans-serif;
+}
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; font-family: var(--font-body); color: var(--ink); background: var(--bone); line-height: 1.6; -webkit-text-size-adjust: 100%; }
+a { color: var(--ink); text-underline-offset: 3px; }
+.g-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; max-width: 46rem; margin: 0 auto; padding: 1.25rem 1.25rem 0; }
+.g-logo { display: inline-flex; align-items: center; gap: .5rem; font-family: var(--font-display); font-weight: 700; text-decoration: none; }
+.g-header nav { display: flex; gap: 1rem; align-items: center; font-size: .9375rem; }
+.g-header nav a { text-decoration: none; }
+.g-nav-cta { background: var(--ink); color: #fff !important; padding: .35rem .85rem; border-radius: 999px; }
+.g-main { max-width: 46rem; margin: 0 auto; padding: 2rem 1.25rem 3rem; }
+.g-eyebrow { margin: 0; font-size: .8125rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--slate); }
+h1 { font-family: var(--font-display); font-size: clamp(2rem, 5vw, 2.75rem); line-height: 1.1; letter-spacing: -.02em; margin: .5rem 0 1rem; }
+h2 { font-family: var(--font-display); font-size: 1.375rem; line-height: 1.25; margin: 2.25rem 0 .5rem; }
+h3 { font-size: 1.0625rem; margin: 1.25rem 0 .25rem; }
+p, ul, blockquote { margin: 0 0 1rem; }
+ul { padding-left: 1.25rem; }
+li { margin-bottom: .35rem; }
+.g-answer { font-size: 1.25rem; line-height: 1.5; padding: 1rem 1.25rem; background: #fff; border-left: 4px solid var(--mint); border-radius: .5rem; }
+blockquote { margin-left: 0; padding: 1rem 1.25rem; background: #fff; border-radius: .5rem; border: 1px solid var(--hairline); }
+blockquote p:last-child { margin-bottom: 0; }
+.g-cta { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1rem; margin: 1.5rem 0; }
+.g-cta span { color: var(--sage); font-size: .9375rem; }
+.g-btn { display: inline-block; background: var(--ink); color: #fff; text-decoration: none; font-weight: 700; padding: .7rem 1.25rem; border-radius: 999px; }
+.g-btn:hover, .g-btn:focus-visible { background: var(--slate); }
+.g-cta-end { margin-top: 2.5rem; }
+.g-related ul, .g-sources ul { padding-left: 1.25rem; }
+.g-sources { font-size: .9375rem; color: var(--sage); }
+.g-updated { margin-top: 2rem; font-size: .875rem; color: var(--sage); }
+.g-list { list-style: none; padding: 0; }
+.g-list li { margin: 0 0 .75rem; }
+.g-list a { display: block; padding: 1rem 1.25rem; background: #fff; border: 1px solid var(--hairline); border-radius: .75rem; text-decoration: none; }
+.g-list a:hover, .g-list a:focus-visible { border-color: var(--slate); }
+.g-list strong { display: block; margin-bottom: .25rem; }
+.g-list span { color: var(--sage); font-size: .9375rem; }
+.g-footer { max-width: 46rem; margin: 0 auto; padding: 1.5rem 1.25rem 2.5rem; border-top: 1px solid var(--hairline); font-size: .875rem; color: var(--sage); }
+@media (max-width: 480px) { .g-header nav a:not(.g-nav-cta):not(:first-child) { display: none; } }

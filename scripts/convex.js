@@ -160,6 +160,16 @@ export async function getMarketplaceStats() {
   }
 }
 
+// Creator count + combined followers / avg views from verified linked accounts only.
+export async function getCreatorReach() {
+  try {
+    return await client.query('marketplaceStats:getCreatorReach');
+  } catch (err) {
+    console.warn('getCreatorReach failed:', err.message);
+    return null;
+  }
+}
+
 export async function getPublishedListingsPreview(country, limit) {
   try {
     const args = {};
